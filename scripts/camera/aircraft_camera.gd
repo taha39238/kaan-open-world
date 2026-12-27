@@ -38,6 +38,8 @@ var _cockpit_look_pitch: float = -0.05
 var _free_looking: bool = false
 var _free_yaw: float = 0.0
 var _free_pitch: float = 0.12
+var _crash_active: bool = false
+var _crash_orbit_angle: float = 0.45
 
 
 func _ready() -> void:
@@ -66,6 +68,8 @@ func snap_immediately() -> void:
 	_cam_up = basis.y.normalized()
 	_free_yaw = 0.0
 	_free_pitch = 0.10
+	_crash_active = false
+	missile_cam_active = false
 	_chase_pos = pos + basis.z * 16.5 + basis.y * 2.95
 	_chase_look = pos - basis.z * 18.0 + basis.y * 0.9
 	_initialized = true
@@ -87,13 +91,15 @@ func set_mode(new_mode: int) -> void:
 
 
 func get_mode_name() -> String:
+	if _crash_active:
+		return "ENKAZ KAMERASI"
 	if missile_cam_active and is_instance_valid(missile_target):
 		return "FÜZE KAMERASI"
 	return MODE_NAMES[mode]
 
 
 func is_cockpit_view() -> bool:
-	return (not missile_cam_active) and (mode == Mode.COCKPIT)
+	return (not _crash_active) and (not missile_cam_active) and (mode == Mode.COCKPIT)
 
 
 func add_trauma(amount: float) -> void:
@@ -143,15 +149,48 @@ func _update_transform(delta: float, telemetry: Dictionary) -> void:
 	var mach: float = float(telemetry.get("mach", 0.5))
 	var aoa_deg: float = float(telemetry.get("aoa_deg", 0.0))
 	var g_load: float = float(telemetry.get("g_load", 1.0))
+	var crashed: bool = bool(telemetry.get("crashed", false))
 
-	var buffet := 0.0
+	var buffet: float = 0.0
 	if absf(aoa_deg) > 19.0:
 		buffet += clampf((absf(aoa_deg) - 19.0) / 16.0, 0.0, 0.25)
 	if mach > 0.96 and mach < 1.04:
 		buffet += 0.08
 	if ab_active:
 		buffet += 0.045
-	var total_shake := clampf(_trauma * _trauma + buffet * 0.25, 0.0, 0.85)
+	var total_shake: float = clampf(_trauma * _trauma + buffet * 0.25, 0.0, 0.85)
+
+	var ac_pos: Vector3 = target_aircraft.global_position
+
+	if crashed:
+		missile_cam_active = false
+		if not _crash_active:
+			_crash_active = true
+			var delta_v: Vector3 = global_position - ac_pos
+			_crash_orbit_angle = atan2(delta_v.x, delta_v.z) if delta_v.length_squared() > 1.0 else 0.45
+		_crash_orbit_angle += delta * 0.26
+
+		var ground_h: float = 0.0
+		if GameState.world_ref and GameState.world_ref.terrain:
+			ground_h = maxf(0.0, GameState.world_ref.terrain.get_height_at(ac_pos.x, ac_pos.z))
+		var focus := Vector3(ac_pos.x, maxf(ac_pos.y, ground_h) + 10.0, ac_pos.z)
+		var desired_crash_pos := focus + Vector3(sin(_crash_orbit_angle) * 46.0, 18.0, cos(_crash_orbit_angle) * 46.0)
+		if GameState.world_ref and GameState.world_ref.terrain:
+			var cam_floor: float = maxf(0.0, GameState.world_ref.terrain.get_height_at(desired_crash_pos.x, desired_crash_pos.z)) + 6.0
+			desired_crash_pos.y = maxf(desired_crash_pos.y, cam_floor)
+		desired_crash_pos.y = maxf(desired_crash_pos.y, 6.0)
+
+		near = 0.25
+		global_position = global_position.lerp(desired_crash_pos, clampf(delta * 2.8, 0.0, 1.0))
+		look_at(focus, Vector3.UP)
+		fov = lerpf(fov, 54.0, clampf(delta * 3.0, 0.0, 1.0))
+		if total_shake > 0.001:
+			var c_amp: float = total_shake * 0.032
+			rotate_object_local(Vector3.RIGHT, sin(_shake_time * 1.3) * c_amp)
+			rotate_object_local(Vector3.UP, cos(_shake_time * 1.7) * c_amp)
+		return
+	else:
+		_crash_active = false
 
 	if missile_cam_active and is_instance_valid(missile_target):
 		var m_basis := missile_target.global_transform.basis
@@ -164,7 +203,6 @@ func _update_transform(delta: float, telemetry: Dictionary) -> void:
 	else:
 		missile_cam_active = false
 
-	var ac_pos := target_aircraft.global_position
 	var ac_basis := target_aircraft.global_transform.basis
 	var fwd := -ac_basis.z
 	var up := ac_basis.y

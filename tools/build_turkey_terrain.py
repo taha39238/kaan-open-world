@@ -8,6 +8,7 @@ V2 Upgrade:
 """
 
 import concurrent.futures
+import heapq
 import io
 import json
 import math
@@ -17,6 +18,7 @@ import numpy as np
 import requests
 from PIL import Image
 from scipy import ndimage
+from scipy.spatial import cKDTree
 
 ROOT = Path(r"C:\Dev\KAAN_OpenWorld")
 OUT_DIR = ROOT / "assets" / "terrain"
@@ -147,6 +149,210 @@ def rc_to_world(r: float, c: float, res: int):
     return wx, wz
 
 
+def find_valley_path(elev: np.ndarray, p0: tuple, p1: tuple, ab_wx: float, ab_wz: float, ds: int = 2) -> list:
+    """Compute a smooth low-gradient coastal path between two world XZ points avoiding water and airbase."""
+    ed = elev[::ds, ::ds]
+    h_grid, w_grid = ed.shape
+
+    def w2g(wx: float, wz: float):
+        r = int(np.clip((wz / WORLD_SIZE + 0.5) * (HM_RES - 1) / ds, 0, h_grid - 1))
+        c = int(np.clip((wx / WORLD_SIZE + 0.5) * (HM_RES - 1) / ds, 0, w_grid - 1))
+        return r, c
+
+    def g2w(r: int, c: int):
+        u = (c * ds) / float(HM_RES - 1)
+        v = (r * ds) / float(HM_RES - 1)
+        return (u - 0.5) * WORLD_SIZE, (v - 0.5) * WORLD_SIZE
+
+    yy, xx = np.mgrid[0:h_grid, 0:w_grid]
+    wx_g = ((xx * ds) / float(HM_RES - 1) - 0.5) * WORLD_SIZE
+    wz_g = ((yy * ds) / float(HM_RES - 1) - 0.5) * WORLD_SIZE
+    ab_block = (np.abs(wx_g - ab_wx) < 255.0) & (np.abs(wz_g - ab_wz) < 1440.0)
+
+    sr, sc = w2g(p0[0], p0[1])
+    er, ec = w2g(p1[0], p1[1])
+
+    pq = [(0.0, 0.0, sr, sc)]
+    dist = {(sr, sc): 0.0}
+    prev = {}
+
+    while pq:
+        _, g, r, c = heapq.heappop(pq)
+        if (r, c) == (er, ec):
+            break
+        if g > dist.get((r, c), 1e18):
+            continue
+        cur_h = float(ed[r, c])
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dr == 0 and dc == 0:
+                    continue
+                nr, nc = r + dr, c + dc
+                if not (0 <= nr < h_grid and 0 <= nc < w_grid):
+                    continue
+                if (nr, nc) != (er, ec) and (nr, nc) != (sr, sc):
+                    if ab_block[nr, nc]:
+                        continue
+                    eh = float(ed[nr, nc])
+                    if eh < 1.35:
+                        continue
+                else:
+                    eh = float(ed[nr, nc])
+                step = 1.4142 if (dr != 0 and dc != 0) else 1.0
+                slope = abs(eh - cur_h)
+                cost = step * (1.0 + max(0.0, eh - 12.0) * 0.24 + slope * 1.45)
+                nd = g + cost
+                if nd < dist.get((nr, nc), 1e18):
+                    dist[(nr, nc)] = nd
+                    prev[(nr, nc)] = (r, c)
+                    heur = math.hypot(er - nr, ec - nc)
+                    heapq.heappush(pq, (nd + heur, nd, nr, nc))
+
+    pts = []
+    cur = (er, ec)
+    if cur not in prev:
+        return [p0, p1]
+    while cur in prev:
+        pts.append(g2w(cur[0], cur[1]))
+        cur = prev[cur]
+    pts.append(g2w(sr, sc))
+    pts.reverse()
+    return pts
+
+
+def smooth_and_resample_polyline(pts: list, step_m: float = 12.0, smooth_iters: int = 5) -> np.ndarray:
+    """Smooth polyline vertices with Chaikin-style averaging and resample at uniform arc spacing."""
+    arr = np.array(pts, dtype=np.float64)
+    if len(arr) < 3:
+        return arr
+    for _ in range(smooth_iters):
+        nxt = arr.copy()
+        nxt[1:-1] = 0.25 * arr[:-2] + 0.5 * arr[1:-1] + 0.25 * arr[2:]
+        arr = nxt
+
+    diffs = np.diff(arr, axis=0)
+    seg_lens = np.hypot(diffs[:, 0], diffs[:, 1])
+    cum = np.concatenate([[0.0], np.cumsum(seg_lens)])
+    total = float(cum[-1])
+    if total < step_m:
+        return arr
+    n_samples = max(2, int(math.ceil(total / step_m)) + 1)
+    s_grid = np.linspace(0.0, total, n_samples)
+    rx = np.interp(s_grid, cum, arr[:, 0])
+    rz = np.interp(s_grid, cum, arr[:, 1])
+    return np.column_stack([rx, rz])
+
+
+def build_road_and_urban_mask(
+    elev: np.ndarray,
+    elev_2k: np.ndarray,
+    ny_2k: np.ndarray,
+    ab_wx: float,
+    ab_wz: float,
+    vd_wx: float,
+    vd_wz: float,
+    kem_wx: float,
+    kem_wz: float,
+    mar_wx: float,
+    mar_wz: float,
+    ab_mask_2k: np.ndarray,
+):
+    """Bake D400 Coastal Highway, Kemer Urban Street Grid, Town Parcels, and Gravel Shoulders into RGB."""
+    # 1. Trace main D400 Coastal Highway along real terrain valleys:
+    #    Airbase South Gate -> Airbase West Gate -> Kemer Viaduct West Abutment -> Kemer Town -> North Coast
+    p_south_ab = find_valley_path(elev, (ab_wx - 310.0, ab_wz + 1350.0), (ab_wx - 310.0, ab_wz), ab_wx, ab_wz)
+    p_ab_vd = find_valley_path(elev, (ab_wx - 310.0, ab_wz), (vd_wx - 280.0, vd_wz), ab_wx, ab_wz)
+    p_vd_km = find_valley_path(elev, (vd_wx - 280.0, vd_wz), (kem_wx, kem_wz), ab_wx, ab_wz)
+    p_km_n = find_valley_path(elev, (kem_wx, kem_wz), (2720.0, -13400.0), ab_wx, ab_wz)
+
+    main_chain = p_south_ab[:-1] + p_ab_vd[:-1] + p_vd_km[:-1] + p_km_n
+    main_dense = smooth_and_resample_polyline(main_chain, step_m=12.0, smooth_iters=6)
+
+    # Secondary spur roads: Airbase apron connector + Marina coastal promenade
+    spur_ab = smooth_and_resample_polyline(
+        [(ab_wx - 310.0, ab_wz), (ab_wx - 230.0, ab_wz)], step_m=10.0, smooth_iters=1
+    )
+    spur_marina = smooth_and_resample_polyline(
+        [(kem_wx, kem_wz), (kem_wx + 160.0, kem_wz - 20.0), (mar_wx - 85.0, mar_wz)],
+        step_m=10.0,
+        smooth_iters=3,
+    )
+    all_highway_pts = np.vstack([main_dense, spur_ab, spur_marina])
+
+    yy2, xx2 = np.mgrid[0:MAP_RES, 0:MAP_RES].astype(np.float32)
+    wx2 = (xx2 / (MAP_RES - 1) - 0.5) * WORLD_SIZE
+    wz2 = (yy2 / (MAP_RES - 1) - 0.5) * WORLD_SIZE
+
+    tree_hwy = cKDTree(all_highway_pts)
+    grid_coords = np.column_stack([wx2.ravel(), wz2.ravel()])
+    d_hwy, _ = tree_hwy.query(grid_coords, workers=-1)
+    d_hwy = d_hwy.reshape((MAP_RES, MAP_RES)).astype(np.float32)
+
+    ab_pad_keepout = (np.abs(wx2 - ab_wx) < 235.0) & (np.abs(wz2 - ab_wz) < 1390.0)
+    land_ok = (elev_2k > 0.70) & (~ab_pad_keepout)
+    # R = D400 highway ribbon (tent profile: 1.0 at centerline, ~0.5 at 13m edge, 0.0 past 25m)
+    d400_r = np.clip(1.0 - d_hwy / 25.0, 0.0, 1.0) * land_ok.astype(np.float32)
+
+    # 2. Kemer Urban Street Grid & Resort Parcels
+    slope_2k = np.clip(1.0 - ny_2k, 0.0, 1.0)
+    dist_kemer = np.hypot(wx2 - kem_wx, wz2 - kem_wz)
+    dist_marina = np.hypot(wx2 - mar_wx, wz2 - mar_wz)
+    # Organic urban coastal zone around Kemer + resort strip south toward Viaduct headland
+    urban_core = np.clip(1.0 - dist_kemer / 1950.0, 0.0, 1.0)
+    south_coast_town = np.clip(1.0 - np.hypot(wx2 - 2350.0, wz2 - 750.0) / 1450.0, 0.0, 1.0) * 0.78
+    hwy_resort = np.clip(1.0 - d_hwy / 360.0, 0.0, 1.0) * np.clip(1.0 - np.abs(wz2 - 400.0) / 2800.0, 0.0, 1.0) * 0.65
+    urban_env = np.maximum(urban_core, np.maximum(south_coast_town, hwy_resort))
+    flat_land = (elev_2k > 1.8) & (elev_2k < 58.0) & (slope_2k < 0.16) & (~ab_pad_keepout) & (dist_marina > 120.0)
+    urban_zone = np.clip(urban_env * 1.45, 0.0, 1.0) * flat_land.astype(np.float32)
+    urban_zone = ndimage.gaussian_filter(urban_zone, sigma=2.4)
+
+    # Rotated Kemer avenue grid (~18 deg coastal alignment)
+    ang = math.radians(18.0)
+    ca, sa = math.cos(ang), math.sin(ang)
+    lx = (wx2 - kem_wx) * ca + (wz2 - kem_wz) * sa
+    lz = -(wx2 - kem_wx) * sa + (wz2 - kem_wz) * ca
+    sp_x, sp_z = 165.0, 130.0
+    du = np.abs(((lx + sp_x * 0.5) % sp_x) - sp_x * 0.5)
+    dv = np.abs(((lz + sp_z * 0.5) % sp_z) - sp_z * 0.5)
+    d_grid = np.minimum(du, dv)
+    # Urban streets peak at 0.68 in R (distinct from 1.0 D400 highway centerline!)
+    urban_streets_r = np.clip(1.0 - d_grid / 17.5, 0.0, 1.0) * 0.68 * np.clip(urban_zone * 1.35, 0.0, 1.0)
+
+    road_r = np.maximum(d400_r, urban_streets_r)
+    road_r = np.where(land_ok, road_r, 0.0)
+
+    # G = Paved town parcel / garden ground under Kemer buildings (excluding asphalt roadways)
+    bx = np.floor((lx + sp_x * 0.5) / sp_x)
+    bz = np.floor((lz + sp_z * 0.5) / sp_z)
+    block_hash = np.mod(np.sin(bx * 12.9898 + bz * 78.233) * 43758.5453, 1.0)
+    parcel_var = 0.58 + 0.42 * block_hash
+    asphalt_clear = np.clip(1.0 - np.clip((road_r - 0.34) * 3.5, 0.0, 1.0), 0.0, 1.0)
+    urban_g = np.clip(urban_zone * parcel_var * asphalt_clear, 0.0, 1.0)
+
+    # B = Dry gravel / road shoulder along D400 highway + foothill trails & beach-back gravel
+    hwy_shoulder = np.exp(-((d_hwy - 18.0) / 7.5) ** 2) * land_ok.astype(np.float32)
+    street_shoulder = np.exp(-((d_grid - 14.0) / 5.5) ** 2) * urban_zone * 0.65
+    beach_gravel = np.clip(1.0 - np.abs(elev_2k - 2.6) / 3.2, 0.0, 1.0) * (1.0 - urban_zone * 0.5) * 0.45
+    foothill_scree = np.clip((slope_2k - 0.06) * 4.2, 0.0, 1.0) * np.clip(1.0 - slope_2k * 2.5, 0.0, 1.0) * 0.40 * (elev_2k > 4.0)
+    gravel_b = np.clip(np.maximum(hwy_shoulder, street_shoulder) + beach_gravel + foothill_scree, 0.0, 1.0)
+    gravel_b = np.where(land_ok, gravel_b * (1.0 - np.clip((road_r - 0.42) * 3.0, 0.0, 1.0)), 0.0)
+
+    road_urban_rgb = np.stack([road_r, urban_g, gravel_b], axis=-1)
+    road_urban_img = Image.fromarray((road_urban_rgb * 255.0).clip(0, 255).astype(np.uint8), mode="RGB")
+
+    # Downsample main D400 highway polyline (~120m spacing) for WorldScenery traffic & building clearance
+    stride = max(1, int(round(120.0 / 12.0)))
+    sampled = main_dense[::stride]
+    d400_pts_3d = []
+    for wx_p, wz_p in sampled:
+        r_i = int(np.clip((wz_p / WORLD_SIZE + 0.5) * (HM_RES - 1), 0, HM_RES - 1))
+        c_i = int(np.clip((wx_p / WORLD_SIZE + 0.5) * (HM_RES - 1), 0, HM_RES - 1))
+        wy_p = float(elev[r_i, c_i])
+        d400_pts_3d.append([round(float(wx_p), 1), round(wy_p, 2), round(float(wz_p), 1)])
+
+    return road_urban_img, d400_pts_3d
+
+
 def main():
     raw_dem_path = OUT_DIR / "raw_dem_f32.bin"
     sat_path = OUT_DIR / "satellite_4k.jpg"
@@ -203,14 +409,23 @@ def main():
     sdf_m = ndimage.gaussian_filter(dist_land_m - dist_sea_m, sigma=1.6)
 
     elev_pos = np.maximum(0.0, elev)
-    elev_s = ndimage.gaussian_filter(elev_pos, sigma=1.6)
+    elev_smooth = ndimage.gaussian_filter(elev_pos, sigma=1.05)
+    elev_s = ndimage.gaussian_filter(elev_pos, sigma=1.65)
     elev_c = ndimage.gaussian_filter(elev_pos, sigma=3.8)
 
     shore_t = np.clip((sdf_m + 35.0) / 210.0, 0.0, 1.0)
     shore_t = shore_t * shore_t * (3.0 - 2.0 * shore_t)
     deep_sea = -np.minimum(55.0, 1.4 + 0.06 * np.maximum(0.0, -sdf_m))
-    elev_land = np.where(sdf_m < 260.0, elev_c * 0.80 + elev_s * 0.20, elev_s * 0.72 + elev * 0.28)
+    elev_land = np.where(sdf_m < 260.0, elev_c * 0.80 + elev_s * 0.20, elev_s * 0.55 + elev_smooth * 0.45)
     elev = (deep_sea * (1.0 - shore_t) + np.maximum(0.85, elev_land) * shore_t).astype(np.float32)
+
+    # Selective bilateral-style smoothing on natural ridges (removes 31.25m stair-step ridges while keeping cliffs crisp)
+    elev_bilat_base = ndimage.gaussian_filter(elev, sigma=1.05)
+    grad_y, grad_x = np.gradient(elev)
+    slope_mag = np.hypot(grad_x, grad_y)
+    # Stronger smoothing on subtle/medium diagonal ridges, gently preserving sheer peaks
+    smooth_w = np.clip(1.0 - slope_mag / 65.0, 0.42, 0.92) * (sdf_m > 12.0).astype(np.float32)
+    elev = (elev * (1.0 - smooth_w) + elev_bilat_base * smooth_w).astype(np.float32)
 
     # Strict ocean/land separation on smoothed SDF zero-crossing so zero jagged coves or inland puddles appear
     elev = np.where(sdf_m < 0.0, np.minimum(elev, -1.8), np.maximum(elev, 0.90)).astype(np.float32)
@@ -235,6 +450,13 @@ def main():
     blend = np.clip(1.0 - plat_dist / 380.0, 0.0, 1.0)
     blend = blend * blend * (3.0 - 2.0 * blend)
     elev = (elev * (1.0 - blend) + runway_y * blend).astype(np.float32)
+
+    # Final selective polish smoothing outside flat airbase/marina plateaus to eliminate diagonal mesh shadow teeth
+    elev_fin = ndimage.gaussian_filter(elev, sigma=1.05)
+    keep_flat = np.clip(blend * 1.8, 0.0, 1.0)
+    natural_land = (sdf_m > 20.0).astype(np.float32) * (1.0 - keep_flat)
+    elev = (elev * (1.0 - natural_land * 0.78) + elev_fin * (natural_land * 0.78)).astype(np.float32)
+    elev = np.where(sdf_m < 0.0, np.minimum(elev, -1.8), np.maximum(elev, 0.90)).astype(np.float32)
 
     # Deep ocean spot for TCG Anadolu Task Group
     carrier_wx = min(13000.0, ab_wx + 6800.0)
@@ -365,6 +587,23 @@ def main():
     splat = np.stack([rock, veg, sand_or_pad, water_depth], axis=-1)
     Image.fromarray((splat * 255.0).clip(0, 255).astype(np.uint8), mode="RGBA").save(OUT_DIR / "splat_2k.png")
 
+    road_urban_img, d400_road_pts = build_road_and_urban_mask(
+        elev,
+        elev_2k,
+        ny,
+        ab_wx,
+        ab_wz,
+        vd_wx,
+        vd_wz,
+        kem_wx,
+        kem_wz,
+        mar_wx,
+        mar_wz,
+        ab_mask,
+    )
+    road_urban_img.save(OUT_DIR / "road_urban_2k.png")
+    print(f"Baked road_urban_2k.png & D400 highway ({len(d400_road_pts)} traffic waypoints).")
+
     if not reused_sat:
         sat_np = np.asarray(sat_img, dtype=np.float32)
         yy4, xx4 = np.mgrid[0:SAT_RES, 0:SAT_RES].astype(np.float32)
@@ -400,6 +639,7 @@ def main():
         "marina_pos": [round(mar_wx, 2), 0.0, round(mar_wz, 2)],
         "viaduct_pos": [round(vd_wx, 2), 0.0, round(vd_wz, 2)],
         "viaduct_yaw_deg": 0.0,
+        "d400_road_pts": d400_road_pts,
     }
     (OUT_DIR / "terrain_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 

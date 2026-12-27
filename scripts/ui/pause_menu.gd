@@ -3,21 +3,70 @@ extends CanvasLayer
 
 var _panel: PanelContainer = null
 var _grade_lbl: Label = null
+var _time_lbl: Label = null
 var _btn_ctrl: Button = null
 var _btn_inv: Button = null
 var _btn_hud: Button = null
+var _scenario_btns: Dictionary = {}
+var _quality_btns: Dictionary = {}
+
+var _sb_btn_normal: StyleBoxFlat = null
+var _sb_btn_hover: StyleBoxFlat = null
+var _sb_btn_active: StyleBoxFlat = null
 
 
 func _ready() -> void:
 	layer = 20
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	visible = false
+	_init_styles()
 	_build_ui()
+
+
+func _init_styles() -> void:
+	_sb_btn_normal = StyleBoxFlat.new()
+	_sb_btn_normal.bg_color = Color(0.08, 0.13, 0.17, 0.90)
+	_sb_btn_normal.border_color = Color(0.24, 0.56, 0.60, 0.45)
+	_sb_btn_normal.set_border_width_all(1)
+	_sb_btn_normal.set_corner_radius_all(5)
+	_sb_btn_normal.set_content_margin_all(7)
+
+	_sb_btn_hover = StyleBoxFlat.new()
+	_sb_btn_hover.bg_color = Color(0.13, 0.24, 0.29, 0.96)
+	_sb_btn_hover.border_color = Color(0.42, 0.88, 0.82, 0.85)
+	_sb_btn_hover.set_border_width_all(1)
+	_sb_btn_hover.set_corner_radius_all(5)
+	_sb_btn_hover.set_content_margin_all(7)
+
+	_sb_btn_active = StyleBoxFlat.new()
+	_sb_btn_active.bg_color = Color(0.12, 0.34, 0.32, 0.96)
+	_sb_btn_active.border_color = Color(0.32, 0.95, 0.72, 0.95)
+	_sb_btn_active.set_border_width_all(2)
+	_sb_btn_active.set_corner_radius_all(5)
+	_sb_btn_active.set_content_margin_all(7)
+
+
+func _style_button(b: Button, active: bool = false, font_sz: int = 13) -> void:
+	b.add_theme_stylebox_override("normal", _sb_btn_active if active else _sb_btn_normal)
+	b.add_theme_stylebox_override("hover", _sb_btn_hover)
+	b.add_theme_stylebox_override("pressed", _sb_btn_active)
+	b.add_theme_stylebox_override("focus", _sb_btn_hover)
+	b.add_theme_font_size_override("font_size", font_sz)
+	b.add_theme_color_override("font_color", Color(0.90, 0.97, 0.96))
+	b.add_theme_color_override("font_hover_color", Color(0.55, 1.0, 0.86))
+
+
+func _make_section_label(txt: String) -> Label:
+	var lbl := Label.new()
+	lbl.text = txt
+	lbl.add_theme_font_size_override("font_size", 12)
+	lbl.add_theme_color_override("font_color", Color(0.48, 0.86, 0.82))
+	return lbl
 
 
 func _build_ui() -> void:
 	var bg := ColorRect.new()
-	bg.color = Color(0.01, 0.02, 0.03, 0.72)
+	bg.color = Color(0.01, 0.02, 0.03, 0.76)
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(bg)
 
@@ -26,83 +75,147 @@ func _build_ui() -> void:
 	add_child(center)
 
 	_panel = PanelContainer.new()
-	_panel.custom_minimum_size = Vector2(820, 0)
+	_panel.custom_minimum_size = Vector2(980.0, 0.0)
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.05, 0.08, 0.10, 0.94)
-	sb.border_color = Color(0.32, 0.72, 0.72, 0.75)
+	sb.bg_color = Color(0.035, 0.055, 0.075, 0.94)
+	sb.border_color = Color(0.30, 0.78, 0.74, 0.75)
 	sb.set_border_width_all(2)
 	sb.set_corner_radius_all(10)
 	sb.set_content_margin_all(24)
 	_panel.add_theme_stylebox_override("panel", sb)
 	center.add_child(_panel)
 
-	var hb := HBoxContainer.new()
-	hb.add_theme_constant_override("separation", 26)
-	_panel.add_child(hb)
+	var root_vb := VBoxContainer.new()
+	root_vb.add_theme_constant_override("separation", 14)
+	_panel.add_child(root_vb)
 
-	# Left column: Scenarios, Controls & Quality
-	var left := VBoxContainer.new()
-	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	left.add_theme_constant_override("separation", 7)
-	hb.add_child(left)
+	# Header bar
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 16)
+	root_vb.add_child(hdr)
+
+	var title_box := VBoxContainer.new()
+	title_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr.add_child(title_box)
 
 	var title := Label.new()
-	title.text = "KAAN AÇIK DÜNYA"
-	title.add_theme_font_size_override("font_size", 24)
-	title.add_theme_color_override("font_color", Color(0.42, 0.92, 0.84))
-	left.add_child(title)
+	title.text = "TUSAŞ KAAN — AÇIK DÜNYA KOMUTA MENÜSÜ"
+	title.add_theme_font_size_override("font_size", 22)
+	title.add_theme_color_override("font_color", Color(0.42, 0.95, 0.84))
+	title_box.add_child(title)
 
 	_grade_lbl = Label.new()
 	_grade_lbl.add_theme_font_size_override("font_size", 13)
-	_grade_lbl.add_theme_color_override("font_color", Color(1.0, 0.85, 0.35))
-	left.add_child(_grade_lbl)
+	_grade_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.34))
+	title_box.add_child(_grade_lbl)
 
 	var btn_resume := Button.new()
-	btn_resume.text = "DEVAM ET (Esc)"
+	btn_resume.text = "UÇUŞA DEVAM ET (Esc)"
+	btn_resume.custom_minimum_size = Vector2(190.0, 38.0)
+	_style_button(btn_resume, true, 14)
 	btn_resume.pressed.connect(toggle_pause)
-	left.add_child(btn_resume)
+	hdr.add_child(btn_resume)
 
-	var lbl_sc := Label.new()
-	lbl_sc.text = "SENARYO SEÇ (BÖLÜMLER)"
-	lbl_sc.add_theme_font_size_override("font_size", 13)
-	left.add_child(lbl_sc)
+	var btn_quit := Button.new()
+	btn_quit.text = "ÇIKIŞ"
+	btn_quit.custom_minimum_size = Vector2(96.0, 38.0)
+	_style_button(btn_quit, false, 13)
+	btn_quit.pressed.connect(func() -> void: get_tree().quit())
+	hdr.add_child(btn_quit)
 
-	var scenarios := [
-		["Serbest Uçuş (Havada Başla)", GameState.Scenario.FREE_FLIGHT_AIR],
-		["TCG Anadolu İniş Yaklaşması", GameState.Scenario.CARRIER_APPROACH],
-		["Hedef Dron Önleme", GameState.Scenario.DRONE_INTERCEPT],
-		["Gece Uçuşu (Uçuş İzi Aktif)", GameState.Scenario.NIGHT_FLIGHT],
-		["Kıyı Üssü Pistten Kalkış", GameState.Scenario.RUNWAY_TAKEOFF],
-		["Viyadük Alçak Geçişi (Mach 0.85)", GameState.Scenario.VIADUCT_LOW_PASS],
+	var sep := HSeparator.new()
+	root_vb.add_child(sep)
+
+	# Two main columns
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 24)
+	root_vb.add_child(hb)
+
+	# Left column: 8 Scenarios + Time of Day + Settings + Quality
+	var left := VBoxContainer.new()
+	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	left.add_theme_constant_override("separation", 8)
+	hb.add_child(left)
+
+	left.add_child(_make_section_label("HAREKÂT SENARYOLARI (8 BÖLÜM)"))
+
+	var sc_grid := GridContainer.new()
+	sc_grid.columns = 2
+	sc_grid.add_theme_constant_override("h_separation", 8)
+	sc_grid.add_theme_constant_override("v_separation", 6)
+	left.add_child(sc_grid)
+
+	var scenarios: Array[Array] = [
+		["1. Serbest Uçuş (Havada)", GameState.Scenario.FREE_FLIGHT_AIR],
+		["2. TCG Anadolu İnişi", GameState.Scenario.CARRIER_APPROACH],
+		["3. Hedef Dron Önleme", GameState.Scenario.DRONE_INTERCEPT],
+		["4. Gece Uçuşu (İz Aktif)", GameState.Scenario.NIGHT_FLIGHT],
+		["5. Sarıyar Pistten Kalkış", GameState.Scenario.RUNWAY_TAKEOFF],
+		["6. Viyadük Alçak Geçiş", GameState.Scenario.VIADUCT_LOW_PASS],
+		["7. İt Dalaşı (Saldırgan)", GameState.Scenario.DOGFIGHT_INTERCEPT],
+		["8. Donanma Savunması", GameState.Scenario.FLEET_DEFENSE],
 	]
-	for item in scenarios:
+	for item: Array in scenarios:
 		var b := Button.new()
-		b.text = item[0]
-		var sc_id: int = item[1]
-		b.pressed.connect(func():
+		b.text = str(item[0])
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		var sc_id: int = int(item[1])
+		_style_button(b, GameState.current_scenario == sc_id, 12)
+		b.pressed.connect(func() -> void:
 			toggle_pause()
 			GameState.request_scenario(sc_id)
 		)
-		left.add_child(b)
+		sc_grid.add_child(b)
+		_scenario_btns[sc_id] = b
 
-	var lbl_c := Label.new()
-	lbl_c.text = "UÇUŞ & ARAYÜZ AYARLARI"
-	lbl_c.add_theme_font_size_override("font_size", 13)
-	left.add_child(lbl_c)
+	left.add_child(_make_section_label("GÜNÜN SAATİ & ATMOSFER (5 ÖN AYAR)"))
+	var tod_row := HBoxContainer.new()
+	tod_row.add_theme_constant_override("separation", 6)
+	left.add_child(tod_row)
+
+	var tod_presets: Array[Array] = [
+		["Şafak 06:15", 6.25],
+		["Öğle 12:00", 12.0],
+		["Altın 16:30", 16.5],
+		["Batım 18:15", 18.25],
+		["Gece 22:00", 22.0],
+	]
+	for tp: Array in tod_presets:
+		var tb := Button.new()
+		tb.text = str(tp[0])
+		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var hrs: float = float(tp[1])
+		_style_button(tb, false, 11)
+		tb.pressed.connect(func() -> void:
+			GameState.set_time_of_day(hrs)
+			_refresh_setting_labels()
+		)
+		tod_row.add_child(tb)
+
+	_time_lbl = Label.new()
+	_time_lbl.add_theme_font_size_override("font_size", 11)
+	_time_lbl.add_theme_color_override("font_color", Color(0.68, 0.85, 0.90))
+	left.add_child(_time_lbl)
+
+	left.add_child(_make_section_label("UÇUŞ & ARAYÜZ AYARLARI"))
 
 	_btn_ctrl = Button.new()
-	_btn_ctrl.pressed.connect(func():
+	_style_button(_btn_ctrl, false, 12)
+	_btn_ctrl.pressed.connect(func() -> void:
 		GameState.cycle_control_mode()
 		_refresh_setting_labels()
 	)
 	left.add_child(_btn_ctrl)
 
 	var set_row := HBoxContainer.new()
+	set_row.add_theme_constant_override("separation", 8)
 	left.add_child(set_row)
 
 	_btn_inv = Button.new()
 	_btn_inv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_btn_inv.pressed.connect(func():
+	_style_button(_btn_inv, false, 12)
+	_btn_inv.pressed.connect(func() -> void:
 		GameState.invert_pitch = not GameState.invert_pitch
 		_refresh_setting_labels()
 	)
@@ -110,62 +223,72 @@ func _build_ui() -> void:
 
 	_btn_hud = Button.new()
 	_btn_hud.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_btn_hud.pressed.connect(func():
+	_style_button(_btn_hud, false, 12)
+	_btn_hud.pressed.connect(func() -> void:
 		GameState.cycle_hud_mode()
 		_refresh_setting_labels()
 	)
 	set_row.add_child(_btn_hud)
 
-	var lbl_q := Label.new()
-	lbl_q.text = "GÖRÜNTÜ KALİTESİ"
-	lbl_q.add_theme_font_size_override("font_size", 13)
-	left.add_child(lbl_q)
-
+	left.add_child(_make_section_label("GÖRÜNTÜ KALİTESİ"))
 	var q_row := HBoxContainer.new()
+	q_row.add_theme_constant_override("separation", 8)
 	left.add_child(q_row)
-	for q_item in [["Yüksek", GameState.QualityLevel.HIGH], ["Orta", GameState.QualityLevel.MEDIUM], ["Düşük", GameState.QualityLevel.LOW]]:
+	for q_item: Array in [["Yüksek", GameState.QualityLevel.HIGH], ["Orta", GameState.QualityLevel.MEDIUM], ["Düşük", GameState.QualityLevel.LOW]]:
 		var qb := Button.new()
-		qb.text = q_item[0]
+		qb.text = str(q_item[0])
 		qb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var qid: int = q_item[1]
-		qb.pressed.connect(func(): GameState.set_quality(qid))
+		var qid: int = int(q_item[1])
+		_style_button(qb, GameState.quality_level == qid, 12)
+		qb.pressed.connect(func() -> void:
+			GameState.set_quality(qid)
+			_refresh_setting_labels()
+		)
 		q_row.add_child(qb)
+		_quality_btns[qid] = qb
 
-	var btn_quit := Button.new()
-	btn_quit.text = "OYUNDAN ÇIK"
-	btn_quit.pressed.connect(func(): get_tree().quit())
-	left.add_child(btn_quit)
-
-	# Right column: Turkish Controls Cheat Sheet
+	# Right column: Updated Turkish Controls Guide + Landing Summary Card
 	var right := VBoxContainer.new()
 	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	right.add_theme_constant_override("separation", 6)
+	right.add_theme_constant_override("separation", 8)
 	hb.add_child(right)
 
-	var c_title := Label.new()
-	c_title.text = "TUŞ REHBERİ"
-	c_title.add_theme_font_size_override("font_size", 18)
-	c_title.add_theme_color_override("font_color", Color(0.85, 0.95, 0.94))
-	right.add_child(c_title)
+	right.add_child(_make_section_label("TÜRKÇE KONTROL & MUHAREBE TUŞ REHBERİ"))
+
+	var guide_panel := PanelContainer.new()
+	var gsb := StyleBoxFlat.new()
+	gsb.bg_color = Color(0.02, 0.04, 0.055, 0.86)
+	gsb.border_color = Color(0.22, 0.52, 0.56, 0.40)
+	gsb.set_border_width_all(1)
+	gsb.set_corner_radius_all(6)
+	gsb.set_content_margin_all(12)
+	guide_panel.add_theme_stylebox_override("panel", gsb)
+	right.add_child(guide_panel)
 
 	var controls := Label.new()
-	controls.text = """Akıllı Fare (Önerilen): Nişan dairesini nereye çevirirsen KAAN yumuşakça oraya döner
-Sağ Tık (Basılı): Etrafa Serbest Bakış
-A / D veya Ok Tuşları: Manuel Yatış / Yunuslama
-Q / E: Dümen (Yön)
-W / S veya Tekerlek: Gaz / Art Yakıcı (%0–%120)
-U: Akıllı Fare / Klavye Simülasyon Değiştir
-H: HUD Yoğunluğu (Sade / Taktik / Gizli)
-K: Kanopi Aç-Kapa   |   I: Motor Kes / Başlat
-G / F: İniş Takımı / Flap   |   B / X: Fren / Hava Freni
-Tab / 1: Hedef Kilitle / Silah Seç
-Enter / Boşluk (veya Sol Tık): Gökdoğan Füze / 20mm Top
-C / V: 5 Kamera Modu / Füze Kamerası
-O: Otopilot   |   M: Harita   |   F12: Fotoğraf Modu
-R / L / T: Son 60 sn Tekrar / Gece İzi / Günün Saati"""
+	controls.text = """UÇUŞ & KAMERA:
+  Akıllı Fare: Nişan halkasını yönlendir, KAAN otomatik hizalanır
+  Sağ Tık (Basılı): Kokpit / Dış Kamerada Serbest Bakış
+  W / S veya Tekerlek: Gaz / Art Yakıcı (%0–%120)
+  A / D veya Ok Tuşları: Manuel Yatış / Yunuslama   |   Q / E: Dümen
+  U: Akıllı Fare / Klavye Geçişi   |   C / V: 5 Kamera / Füze Kamerası
+
+SİSTEMLER & İNİŞ:
+  G / F: İniş Takımı / Flap   |   J: Yakalama Kancası (TCG Anadolu)
+  B / X: Tekerlek Freni / Hava Freni   |   K / I: Kanopi / Motor
+  O: Otopilot   |   H: HUD Yoğunluğu (Sade / Taktik / Gizli)
+
+MUHAREBE & SAVUNMA:
+  Tab: Hedef Kilitle   |   1: Silah Seç (Gökdoğan / Bozdoğan / 20mm)
+  Enter / KP Enter: Füze Ateşle (veya Kaza Sonrası Yeniden Dene)
+  Boşluk / Sol Tık: 20mm Top   |   Z: Flare Karşı Tedbir Atışı
+
+DÜNYA & KAYIT:
+  M: Taktik Harita   |   F12: Fotoğraf Modu   |   R: 60 sn Tekrar
+  L: Gece Uçuş İzi   |   T: Günün Saati   |   Esc: Menü"""
 	controls.add_theme_font_size_override("font_size", 12)
-	controls.add_theme_color_override("font_color", Color(0.82, 0.88, 0.90))
-	right.add_child(controls)
+	controls.add_theme_color_override("font_color", Color(0.84, 0.91, 0.93))
+	guide_panel.add_child(controls)
 
 	_refresh_setting_labels()
 
@@ -176,8 +299,18 @@ func _refresh_setting_labels() -> void:
 	if _btn_inv:
 		_btn_inv.text = "Yunuslama: Ters" if GameState.invert_pitch else "Yunuslama: Normal"
 	if _btn_hud:
-		var hnames := ["HUD: Sade", "HUD: Taktik", "HUD: Gizli"]
-		_btn_hud.text = hnames[GameState.hud_mode]
+		var hnames: Array[String] = ["HUD: Sade", "HUD: Taktik", "HUD: Gizli"]
+		_btn_hud.text = hnames[clampi(GameState.hud_mode, 0, 2)]
+	if _time_lbl:
+		var hh: int = int(floor(GameState.time_of_day_hours))
+		var mm: int = int(round((GameState.time_of_day_hours - float(hh)) * 60.0)) % 60
+		_time_lbl.text = "Aktif Saat: %02d:%02d   ·   Senaryo: %s" % [hh, mm, GameState.scenario_title]
+	for sc_id: int in _scenario_btns.keys():
+		var b: Button = _scenario_btns[sc_id] as Button
+		_style_button(b, GameState.current_scenario == sc_id, 12)
+	for q_id: int in _quality_btns.keys():
+		var qb: Button = _quality_btns[q_id] as Button
+		_style_button(qb, GameState.quality_level == q_id, 12)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -196,9 +329,12 @@ func toggle_pause() -> void:
 		_refresh_setting_labels()
 		if _grade_lbl:
 			if not GameState.last_landing_grade.is_empty():
-				_grade_lbl.text = "Son Gemi İnişi: %d/100 · Toplam İmha: %d" % [
-					int(GameState.last_landing_grade.get("score", 0)),
-					GameState.score_kills
+				var sc_v: int = int(GameState.last_landing_grade.get("score", 0))
+				var lbl_v: String = str(GameState.last_landing_grade.get("verdict", GameState.last_landing_grade.get("label", "İniş")))
+				var sink_v: float = absf(float(GameState.last_landing_grade.get("sink_mps", 0.0)))
+				var err_v: float = absf(float(GameState.last_landing_grade.get("centerline_err_m", 0.0)))
+				_grade_lbl.text = "Son İniş: %d/100 (%s · %.1f m/s · ±%.1f m)  |  Toplam İmha: %d" % [
+					sc_v, lbl_v, sink_v, err_v, GameState.score_kills
 				]
 			else:
-				_grade_lbl.text = "Toplam İmha: %d" % GameState.score_kills
+				_grade_lbl.text = "Toplam İmha: %d  |  Aktif Senaryo: %s" % [GameState.score_kills, GameState.scenario_title]

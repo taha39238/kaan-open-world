@@ -35,26 +35,33 @@ func bind_aircraft(kaan: KaanAircraft) -> void:
 
 func clear_trail() -> void:
 	_points.clear()
-	_imm.clear_surfaces()
+	if _imm:
+		_imm.clear_surfaces()
 
 
 func _process(delta: float) -> void:
 	if _aircraft == null:
 		return
-	var is_dusk_or_night := GameState.time_of_day_hours < 7.0 or GameState.time_of_day_hours > 17.5
-	_mesh_inst.visible = GameState.show_night_ribbon and is_dusk_or_night
+	var h: float = GameState.time_of_day_hours
+	var is_night: bool = h < 5.2 or h > 20.5
+	_mesh_inst.visible = GameState.show_night_ribbon and is_night
+	if not _mesh_inst.visible:
+		if not _points.is_empty():
+			clear_trail()
+		return
 
 	if not GameState.is_paused and not GameState.is_photo_mode and not GameState.is_replay_mode:
 		_timer += delta
 		if _timer >= 0.35:
 			_timer = 0.0
-			var p := _aircraft.global_position
+			var p: Vector3 = _aircraft.global_position + _aircraft.global_transform.basis.z * 13.0
+			if not _points.is_empty() and p.distance_to(_points.back()) > 450.0:
+				clear_trail()
 			if _points.is_empty() or p.distance_to(_points.back()) > 24.0:
 				_points.append(p)
 				if _points.size() > MAX_POINTS:
 					_points.pop_front()
-				if _mesh_inst.visible:
-					_rebuild()
+				_rebuild()
 	if _mesh_inst.visible and _imm.get_surface_count() == 0 and _points.size() >= 2:
 		_rebuild()
 
@@ -64,13 +71,13 @@ func _rebuild() -> void:
 	if _points.size() < 2:
 		return
 	_imm.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
-	var n := _points.size()
+	var n: int = _points.size()
 	for i in range(n):
-		var frac := float(i) / float(n - 1)
-		var col := Color(0.22, 0.72, 1.0, 0.10 + frac * 0.52)
-		var p := _points[i]
+		var frac: float = float(i) / float(n - 1)
+		var col := Color(0.22, 0.72, 1.0, 0.08 + frac * 0.42)
+		var p: Vector3 = _points[i]
 		_imm.surface_set_color(col)
-		_imm.surface_add_vertex(p - Vector3(0.0, 1.2, 0.0))
+		_imm.surface_add_vertex(p - Vector3(0.0, 1.0, 0.0))
 		_imm.surface_set_color(col)
-		_imm.surface_add_vertex(p + Vector3(0.0, 1.2, 0.0))
+		_imm.surface_add_vertex(p + Vector3(0.0, 1.0, 0.0))
 	_imm.surface_end()

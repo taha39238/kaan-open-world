@@ -1,7 +1,7 @@
 class_name KaanAircraft
 extends RigidBody3D
 
-signal missile_fired(target: Node3D)
+signal missile_fired(lock_target: Node3D, is_bozdogan: bool)
 signal weapon_changed(weapon_name: String)
 signal aircraft_crashed(reason: String)
 
@@ -20,6 +20,8 @@ var gear_down: bool = false
 var gear_anim: float = 0.0  # 0=retracted, 1=extended
 var flaps_down: bool = false
 var flap_anim: float = 0.0
+var tailhook_down: bool = false
+var tailhook_anim: float = 0.0
 var air_brake_on: bool = false
 var wheel_brake_on: bool = false
 var canopy_open: bool = false
@@ -30,14 +32,26 @@ var autopilot_on: bool = false
 var aim_dir: Vector3 = Vector3(0.0, 0.0, -1.0)
 var _manual_override_timer: float = 0.0
 
-# Combat & Weapons
-var selected_weapon: int = 0  # 0 = GOKDOGAN, 1 = 20mm TOP
+# Combat, Countermeasures & Weapons
+var selected_weapon: int = 0  # 0 = GOKDOGAN BVR, 1 = BOZDOGAN WVR, 2 = 20mm TOP
 var gokdogan_count: int = 6
+var bozdogan_count: int = 4
 var cannon_ammo: int = 500
+var flare_count: int = 60
+var last_flare_time: float = -99.0
+var flare_drop_times: Array[float] = []
+var _flare_cooldown: float = 0.0
 var locked_target: Node3D = null
 var lock_progress: float = 0.0
 var _cannon_cooldown: float = 0.0
 var _missile_cooldown: float = 0.0
+var _weapon_bay_timer: float = 0.0
+var _weapon_bay_anim: float = 0.0
+
+# Structural & Engine Damage
+var hull_hp: float = 100.0
+var engine_damage: float = 0.0
+var _crash_reason: String = ""
 
 # Telemetry cache
 var ias_mps: float = 215.0
@@ -53,6 +67,16 @@ var on_ground: bool = false
 var on_carrier: bool = false
 var _was_on_carrier: bool = false
 var _carrier_graded: bool = false
+var _carrier_td_vsi: float = 0.0
+var _carrier_td_pos: Vector3 = Vector3.ZERO
+var _carrier_wire_pos: Vector3 = Vector3.ZERO
+var _has_carrier_wire: bool = false
+var _was_airborne: bool = false
+var _airborne_time: float = 0.0
+var _was_on_runway: bool = false
+var _runway_graded: bool = false
+var _runway_td_vsi: float = 0.0
+var _runway_td_pos: Vector3 = Vector3.ZERO
 var _crashed: bool = false
 var _crash_timer: float = 0.0
 
@@ -104,6 +128,10 @@ var _speed_brake: Node3D = null
 var _gear_nose: Node3D = null
 var _gear_left: Node3D = null
 var _gear_right: Node3D = null
+var _tailhook_piv: Node3D = null
+var _weapon_bay_l: Node3D = null
+var _weapon_bay_r: Node3D = null
+var _gear_doors: Array[Node3D] = []
 var _stick_piv: Node3D = null
 var _thr_piv: Node3D = null
 
@@ -116,7 +144,9 @@ var _gear_was_down_touch: bool = false
 func _ready() -> void:
 	mass = MASS_KG
 	gravity_scale = 1.0
+	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
 	linear_damp = 0.0
+	angular_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
 	angular_damp = 0.0
 	can_sleep = false
 	continuous_cd = true
@@ -158,8 +188,20 @@ func _bind_model_nodes() -> void:
 	_gear_nose = _find_node(model_root, "Gear_Nose")
 	_gear_left = _find_node(model_root, "Gear_Left")
 	_gear_right = _find_node(model_root, "Gear_Right")
+	_tailhook_piv = _find_node(model_root, "Tailhook_Pivot")
+	_weapon_bay_l = _find_node(model_root, "WeaponBay_L")
+	_weapon_bay_r = _find_node(model_root, "WeaponBay_R")
+	_gear_doors.clear()
+	_collect_nodes_with_prefix(model_root, "GearDoor_", _gear_doors)
 	_stick_piv = _find_node(model_root, "Stick_Pivot")
 	_thr_piv = _find_node(model_root, "Throttle_Pivot")
+
+
+func _collect_nodes_with_prefix(root: Node, prefix: String, out: Array[Node3D]) -> void:
+	if root is Node3D and root.name.begins_with(prefix):
+		out.append(root as Node3D)
+	for c in root.get_children():
+		_collect_nodes_with_prefix(c, prefix, out)
 
 
 func _find_node(root: Node, target_name: String) -> Node3D:
@@ -173,10 +215,34 @@ func _find_node(root: Node, target_name: String) -> Node3D:
 
 
 func reset_to_pose(pos: Vector3, yaw_deg: float, speed_mps: float, gear: bool, engine: bool) -> void:
+	var was_crashed: bool = _crashed
 	_crashed = false
 	_crash_timer = 0.0
+	_crash_reason = ""
+	hull_hp = 100.0
+	engine_damage = 0.0
+	fuel_pct = 100.0
+	gokdogan_count = 6
+	bozdogan_count = 4
+	cannon_ammo = 500
+	flare_count = 60
+	last_flare_time = -99.0
+	flare_drop_times.clear()
+	_flare_cooldown = 0.0
+	_weapon_bay_timer = 0.0
+	_weapon_bay_anim = 0.0
 	_carrier_graded = false
 	_was_on_carrier = false
+	_has_carrier_wire = false
+	_carrier_td_vsi = 0.0
+	_carrier_td_pos = Vector3.ZERO
+	_carrier_wire_pos = Vector3.ZERO
+	_was_airborne = false
+	_airborne_time = 0.0
+	_was_on_runway = false
+	_runway_graded = false
+	_runway_td_vsi = 0.0
+	_runway_td_pos = Vector3.ZERO
 	on_ground = false
 	on_carrier = false
 	g_blackout = 0.0
@@ -186,6 +252,9 @@ func reset_to_pose(pos: Vector3, yaw_deg: float, speed_mps: float, gear: bool, e
 	gear_anim = 1.0 if gear else 0.0
 	flaps_down = gear
 	flap_anim = 1.0 if gear else 0.0
+	var is_carrier_app: bool = gear and GameState.current_scenario == GameState.Scenario.CARRIER_APPROACH
+	tailhook_down = is_carrier_app
+	tailhook_anim = 1.0 if is_carrier_app else 0.0
 	air_brake_on = false
 	wheel_brake_on = false
 	engine_on = engine
@@ -217,12 +286,18 @@ func reset_to_pose(pos: Vector3, yaw_deg: float, speed_mps: float, gear: bool, e
 	PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, xf)
 	PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY, vel)
 	PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_ANGULAR_VELOCITY, Vector3.ZERO)
+	if vfx_controller and vfx_controller.has_method("clear_trails"):
+		vfx_controller.clear_trails()
+	if GameState.world_ref and GameState.world_ref.water_spray and GameState.world_ref.water_spray.has_method("clear_wake"):
+		GameState.world_ref.water_spray.clear_wake()
 	if camera_ref:
 		camera_ref.snap_immediately()
+	if was_crashed:
+		GameState.crash_state_changed.emit(false, "")
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if GameState.is_paused or GameState.is_photo_mode or GameState.is_replay_mode:
+	if GameState.is_paused or GameState.is_photo_mode or GameState.is_replay_mode or _crashed:
 		return
 
 	if event is InputEventMouseButton:
@@ -259,8 +334,14 @@ func _unhandled_input(event: InputEvent) -> void:
 
 	if event.is_action_pressed("toggle_gear"):
 		gear_down = not gear_down
+		if gear_down:
+			tailhook_down = true
 		AudioManager.play_sfx("gear_move", "Cockpit", -4.0)
 		GameState.notify("İNİŞ TAKIMI", "AÇILIYOR" if gear_down else "TOPLANIYOR")
+	elif event.is_action_pressed("toggle_tailhook"):
+		tailhook_down = not tailhook_down
+		AudioManager.play_sfx("gear_move", "Cockpit", -6.0, 1.35)
+		GameState.notify("YAKALAMA KANCASI", "AÇIK" if tailhook_down else "TOPLANDI")
 	elif event.is_action_pressed("toggle_flaps"):
 		flaps_down = not flaps_down
 		GameState.notify("FLAP", "İNİŞ KONUMU" if flaps_down else "DÜZ UÇUŞ")
@@ -286,10 +367,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		aim_dir = (-global_transform.basis.z).normalized()
 		GameState.notify("KONTROL MODU", "AKILLI FARE (NİŞAN)" if m == GameState.ControlMode.MOUSE_AIM else "KLAVYE SİMÜLASYON")
 	elif event.is_action_pressed("weapon_switch"):
-		selected_weapon = (selected_weapon + 1) % 2
-		var wname := "GÖKDOĞAN BVR" if selected_weapon == 0 else "20MM DÖNER TOP"
+		selected_weapon = (selected_weapon + 1) % 3
+		var wname: String = get_selected_weapon_name()
 		weapon_changed.emit(wname)
 		GameState.notify("SİLAH SEÇİMİ", wname)
+	elif event.is_action_pressed("deploy_flare"):
+		deploy_flares()
 	elif event.is_action_pressed("target_lock"):
 		_cycle_target_lock()
 	elif event.is_action_pressed("fire_missile"):
@@ -302,6 +385,8 @@ func _process(delta: float) -> void:
 
 	_cannon_cooldown = maxf(0.0, _cannon_cooldown - delta)
 	_missile_cooldown = maxf(0.0, _missile_cooldown - delta)
+	_flare_cooldown = maxf(0.0, _flare_cooldown - delta)
+	_weapon_bay_timer = maxf(0.0, _weapon_bay_timer - delta)
 
 	# Hide seated pilot geometry only when looking from inside cockpit eye anchor
 	if _pilot_body:
@@ -309,20 +394,22 @@ func _process(delta: float) -> void:
 		_pilot_body.visible = not in_cockpit
 
 	# Continuous throttle & wheel brake
-	if not bot_override:
+	if not bot_override and not _crashed:
 		if Input.is_action_pressed("throttle_up"):
 			throttle_cmd = clampf(throttle_cmd + delta * 0.65, 0.0, 1.20)
 		if Input.is_action_pressed("throttle_down"):
 			throttle_cmd = clampf(throttle_cmd - delta * 0.65, 0.0, 1.20)
 		wheel_brake_on = Input.is_action_pressed("wheel_brake")
 
-	# Continuous cannon trigger
-	if Input.is_action_pressed("fire_cannon") or (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not GameState.is_map_open and (GameState.control_mode == GameState.ControlMode.MOUSE_AIM or not GameState.qa_mode)):
-		if selected_weapon == 1 or Input.is_action_pressed("fire_cannon"):
-			_try_fire_cannon()
+	# Continuous cannon trigger (weapon index 2 = 20MM DÖNER TOP)
+	if not _crashed:
+		if Input.is_action_pressed("fire_cannon") or (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not GameState.is_map_open and (GameState.control_mode == GameState.ControlMode.MOUSE_AIM or not GameState.qa_mode)):
+			if selected_weapon == 2 or Input.is_action_pressed("fire_cannon"):
+				_try_fire_cannon()
 
 	# Spool engines (snappy response into afterburner)
-	var target_rpm := throttle_cmd if engine_on else 0.0
+	var effective_throttle: float = bot_throttle if bot_override else throttle_cmd
+	var target_rpm := effective_throttle if engine_on else 0.0
 	var spool_rate := 1.05 if target_rpm > engine_rpm else 0.95
 	engine_rpm = lerpf(engine_rpm, target_rpm, clampf(delta * spool_rate * 2.4, 0.0, 1.0))
 	if engine_on:
@@ -335,6 +422,9 @@ func _process(delta: float) -> void:
 	gear_anim = move_toward(gear_anim, 1.0 if gear_down else 0.0, delta * 0.55)
 	flap_anim = move_toward(flap_anim, 1.0 if flaps_down else 0.0, delta * 0.85)
 	canopy_anim = move_toward(canopy_anim, 1.0 if canopy_open else 0.0, delta * 0.65)
+	tailhook_anim = move_toward(tailhook_anim, 1.0 if tailhook_down else 0.0, delta * 1.4)
+	var target_bay: float = 1.0 if _weapon_bay_timer > 0.0 else 0.0
+	_weapon_bay_anim = move_toward(_weapon_bay_anim, target_bay, delta * (6.0 if target_bay > 0.5 else 3.2))
 	_update_articulated_nodes(delta)
 
 	_update_radar_lock(delta)
@@ -359,7 +449,7 @@ func _process(delta: float) -> void:
 
 	if _crashed:
 		_crash_timer += delta
-		if _crash_timer > 2.4:
+		if GameState.qa_mode and _crash_timer > 2.4:
 			GameState.request_scenario(GameState.current_scenario)
 
 
@@ -537,7 +627,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		var side_mag := -qbar * WING_AREA * 0.72 * sin(beta)
 		total_aero_force = lift_dir * lift_mag - vel_dir * drag_mag + wing_right * side_mag
 
-	# Engine Thrust
+	# Engine Thrust (scaled by engine damage)
 	var thrust_mag := 0.0
 	if engine_on and fuel_pct > 0.0:
 		var rho_ratio := pow(clampf(rho / 1.225, 0.08, 1.0), 0.72)
@@ -547,8 +637,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		else:
 			var ab_t := (engine_rpm - 0.99) / 0.21
 			thrust_mag = lerpf(MAX_MIL_THRUST_N, MAX_AB_THRUST_N, ab_t) * rho_ratio * ram_factor
-
-	var thrust_force := -b.z * thrust_mag
+	var dmg_thrust_scale: float = clampf(1.0 - engine_damage * 0.58, 0.25, 1.0)
+	var thrust_force := -b.z * (thrust_mag * dmg_thrust_scale)
 	state.apply_central_force(total_aero_force + thrust_force)
 
 	# Rotational Dynamics & FBW 1G Auto-Trim Torques (local frame)
@@ -560,6 +650,14 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	var cmd_pitch := 430000.0 * ctrl_q * ctrl_pitch
 	if absf(ctrl_pitch) < 0.04 and not on_ground:
 		cmd_pitch += -145000.0 * q
+	if on_ground and ctrl_pitch > 0.05 and tas_mps >= 46.0:
+		var rot_spd_t: float = clampf((tas_mps - 46.0) / 18.0, 0.0, 1.0)
+		var pitch_rad_g: float = asin(clampf(-b.z.y, -1.0, 1.0))
+		var rot_target_rad: float = deg_to_rad(lerpf(6.0, 11.2, clampf(ctrl_pitch / 0.45, 0.0, 1.0)))
+		if pitch_rad_g < rot_target_rad:
+			var rot_err: float = clampf((rot_target_rad - pitch_rad_g) / deg_to_rad(8.0), 0.15, 1.0)
+			cmd_pitch += 420000.0 * rot_spd_t * rot_err * clampf(ctrl_pitch / 0.42, 0.0, 1.35)
+			stab_pitch *= 0.20
 
 	var cmd_roll := 315000.0 * ctrl_q * ctrl_roll
 	var damp_roll := -105000.0 * damp_q * p
@@ -580,6 +678,10 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	state.apply_torque(b * torque_loc)
 
 	_process_landing_gear(state, b, pos, vel, dt, terrain_h)
+	if not on_ground and alt_agl_m > 8.0 and tas_mps > 35.0:
+		_airborne_time += dt
+		if _airborne_time > 0.6:
+			_was_airborne = true
 
 	var accel_y := (vel.y - _prev_vel_y) / maxf(0.001, dt)
 	_prev_vel_y = vel.y
@@ -630,12 +732,13 @@ func _process_landing_gear(state: PhysicsDirectBodyState3D, b: Basis, pos: Vecto
 		return
 
 	var legs: Array[Dictionary] = [
-		{"local": Vector3(0.0, -0.52, -6.45), "rest": 1.32, "k": 210000.0, "c": 36000.0, "is_nose": true},
-		{"local": Vector3(-1.55, -0.45, 1.35), "rest": 1.38, "k": 290000.0, "c": 46000.0, "is_nose": false},
-		{"local": Vector3(1.55, -0.45, 1.35), "rest": 1.38, "k": 290000.0, "c": 46000.0, "is_nose": false},
+		{"local": Vector3(0.0, -0.52, -6.45), "rest": 1.28, "k": 210000.0, "c": 36000.0, "is_nose": true},
+		{"local": Vector3(-1.55, -0.45, 1.35), "rest": 1.46, "k": 290000.0, "c": 46000.0, "is_nose": false},
+		{"local": Vector3(1.55, -0.45, 1.35), "rest": 1.46, "k": 290000.0, "c": 46000.0, "is_nose": false},
 	]
 
 	var hit_carrier_now := false
+	var hit_runway_now := false
 	for leg in legs:
 		var lpos: Vector3 = leg["local"]
 		var rest_len: float = leg["rest"]
@@ -649,9 +752,13 @@ func _process_landing_gear(state: PhysicsDirectBodyState3D, b: Basis, pos: Vecto
 
 		on_ground = true
 		var collider = hit.get("collider")
-		if collider is Node and (collider as Node).is_in_group("carrier_deck"):
-			hit_carrier_now = true
-			on_carrier = true
+		if collider is Node:
+			var cnode := collider as Node
+			if cnode.is_in_group("carrier_deck"):
+				hit_carrier_now = true
+				on_carrier = true
+			elif cnode.is_in_group("runway"):
+				hit_runway_now = true
 
 		var hit_pos: Vector3 = hit["position"]
 		var dist := w_start.distance_to(hit_pos)
@@ -664,7 +771,7 @@ func _process_landing_gear(state: PhysicsDirectBodyState3D, b: Basis, pos: Vecto
 		var v_side := pt_vel.dot(b.x)
 		var lat_f := -b.x * clampf(v_side * 16000.0, -75000.0, 75000.0)
 		var v_fwd := pt_vel.dot(-b.z)
-		var brake_coeff := 4800.0 if wheel_brake_on else 320.0
+		var brake_coeff := 4800.0 if wheel_brake_on else 18.0
 		var roll_f := b.z * clampf(v_fwd * brake_coeff, -110000.0, 110000.0)
 		state.apply_force(lat_f + roll_f, w_start - pos)
 
@@ -672,7 +779,13 @@ func _process_landing_gear(state: PhysicsDirectBodyState3D, b: Basis, pos: Vecto
 			var steer := ctrl_yaw + ctrl_roll * 0.45
 			state.apply_torque(b.y * (-steer * 65000.0 * clampf(absf(v_fwd) / 25.0, 0.2, 1.0)))
 
-	if on_ground and not _gear_was_down_touch:
+	if on_ground and not hit_carrier_now and not hit_runway_now:
+		if GameState.world_ref and GameState.world_ref.airbase and GameState.world_ref.airbase.has_method("is_point_on_airfield"):
+			if GameState.world_ref.airbase.is_point_on_airfield(pos):
+				hit_runway_now = true
+
+	var first_touch: bool = on_ground and not _gear_was_down_touch
+	if first_touch:
 		_gear_was_down_touch = true
 		AudioManager.play_sfx("touchdown_screech", "Exterior", -3.0)
 		if vfx_controller and vfx_controller.has_method("spawn_tire_smoke"):
@@ -680,25 +793,154 @@ func _process_landing_gear(state: PhysicsDirectBodyState3D, b: Basis, pos: Vecto
 	elif not on_ground:
 		_gear_was_down_touch = false
 
+	var fwd_speed: float = vel.dot(-b.z)
 	if hit_carrier_now:
-		var fwd_speed := vel.dot(-b.z)
 		if not _was_on_carrier:
 			_was_on_carrier = true
 			_carrier_graded = false
-			if absf(vsi_mps) > 11.5:
+			_carrier_td_vsi = vsi_mps
+			_carrier_td_pos = pos
+			_has_carrier_wire = false
+			var sink_abs: float = absf(vsi_mps)
+			if sink_abs > 13.0:
 				_trigger_crash("GÜVERTEYE ÇOK SERT ÇARPTIN!")
 				return
-		if fwd_speed > 2.5 and throttle_cmd < 0.95:
+			elif sink_abs >= 8.5:
+				_apply_hard_touchdown_damage(sink_abs, pos - b.y * 1.4, "TCG ANADOLU")
+				if _crashed:
+					return
+		if not _has_carrier_wire and tailhook_down and GameState.world_ref and GameState.world_ref.tcg_anadolu:
+			var cloc: Vector3 = GameState.world_ref.tcg_anadolu.to_local(pos)
+			if cloc.z >= 24.0 and cloc.z <= 81.0:
+				_has_carrier_wire = true
+				_carrier_wire_pos = pos
+		if _has_carrier_wire and tailhook_down and fwd_speed > 2.5 and throttle_cmd < 0.95:
 			var arrest_f := b.z * minf(MASS_KG * 32.0, MASS_KG * fwd_speed * 2.2)
 			state.apply_central_force(arrest_f)
 		elif fwd_speed <= 3.0 and not _carrier_graded:
 			_carrier_graded = true
+			var grade_pos: Vector3 = _carrier_wire_pos if _has_carrier_wire else _carrier_td_pos
 			if GameState.world_ref and GameState.world_ref.has_method("grade_carrier_landing"):
-				GameState.world_ref.grade_carrier_landing(pos, vsi_mps, fwd_speed)
+				GameState.world_ref.grade_carrier_landing(grade_pos, _carrier_td_vsi, fwd_speed)
 	else:
 		_was_on_carrier = false
-		if not on_ground:
+		if on_ground:
+			if hit_runway_now and _was_airborne and not _was_on_runway:
+				_was_on_runway = true
+				_runway_graded = false
+				_runway_td_vsi = vsi_mps
+				_runway_td_pos = pos
+				var rw_sink: float = absf(vsi_mps)
+				if rw_sink > 13.0:
+					_trigger_crash("PİSTE ÇOK SERT ÇARPTIN!")
+					return
+				elif rw_sink >= 8.5:
+					_apply_hard_touchdown_damage(rw_sink, pos - b.y * 1.4, "SARIYAR KULE")
+					if _crashed:
+						return
+			elif first_touch and absf(vsi_mps) > 13.0:
+				_trigger_crash("SERT YERE ÇARPMA!")
+				return
+			if hit_runway_now and _was_airborne and not _runway_graded and fwd_speed <= 12.0:
+				_runway_graded = true
+				_grade_runway_touchdown(fwd_speed)
+		else:
 			_carrier_graded = false
+			_was_on_runway = false
+			_runway_graded = false
+
+
+func _apply_hard_touchdown_damage(sink_abs: float, contact_pos: Vector3, speaker: String) -> void:
+	engine_damage = minf(1.0, engine_damage + 0.48)
+	hull_hp = maxf(0.0, hull_hp - 32.0)
+	if camera_ref:
+		camera_ref.add_trauma(0.65)
+	if vfx_controller:
+		if vfx_controller.has_method("spawn_sparks"):
+			vfx_controller.spawn_sparks(contact_pos)
+		elif vfx_controller.has_method("spawn_explosion"):
+			vfx_controller.spawn_explosion(contact_pos, 0.45)
+	AudioManager.play_sfx("explosion_near", "Exterior", -4.0, 1.2)
+	GameState.notify(
+		"SERT TEMAS — MOTOR HASARI!",
+		"Çökme: %.1f m/s · Motor: %%%d" % [sink_abs, int(round(engine_damage * 100.0))],
+		Color(1.0, 0.48, 0.14)
+	)
+	AudioManager.play_radio("11_gemi_sert", "Çok sert indin KAAN! İniş takımı ve motor hasar aldı.", speaker)
+	if hull_hp <= 0.0:
+		_trigger_crash("SERT TEMAS — GÖVDE HASARI!")
+
+
+func _grade_runway_touchdown(fwd_speed: float) -> void:
+	if GameState.world_ref == null:
+		return
+	if GameState.world_ref.has_method("grade_runway_landing"):
+		GameState.world_ref.grade_runway_landing(_runway_td_pos, _runway_td_vsi, fwd_speed)
+	elif GameState.world_ref.airbase and GameState.world_ref.airbase.has_method("evaluate_runway_landing"):
+		var res: Dictionary = GameState.world_ref.airbase.evaluate_runway_landing(_runway_td_pos, _runway_td_vsi, fwd_speed)
+		GameState.last_landing_grade = res
+		GameState.landing_graded.emit(res)
+		var col := Color(0.25, 0.95, 0.45) if int(res.get("score", 0)) >= 75 else Color(0.95, 0.75, 0.25)
+		GameState.notify(
+			"%s (%d/100)" % [str(res.get("label", "")), int(res.get("score", 0))],
+			"Çökme: %.1f m/s · Eksen Sapması: %.1f m" % [float(res.get("sink_mps", 0.0)), float(res.get("centerline_err_m", 0.0))],
+			col
+		)
+
+
+func apply_combat_damage(amount: float) -> void:
+	if _crashed:
+		return
+	hull_hp = maxf(0.0, hull_hp - amount)
+	engine_damage = minf(1.0, engine_damage + (amount / 100.0) * 0.65)
+	if camera_ref:
+		camera_ref.add_trauma(clampf(amount / 45.0, 0.25, 0.85))
+	if vfx_controller:
+		if vfx_controller.has_method("spawn_sparks"):
+			vfx_controller.spawn_sparks(global_position)
+		elif vfx_controller.has_method("spawn_explosion"):
+			vfx_controller.spawn_explosion(global_position, 0.55)
+	AudioManager.play_sfx("explosion_near", "Exterior", -3.0, 1.15)
+	GameState.notify(
+		"İSABET ALINDI!",
+		"Gövde: %%%d · Motor Hasarı: %%%d" % [int(round(hull_hp)), int(round(engine_damage * 100.0))],
+		Color(1.0, 0.35, 0.2)
+	)
+	if hull_hp <= 0.0:
+		_trigger_crash("DÜŞMAN FÜZESİ İSABETİ!")
+
+
+func deploy_flares() -> void:
+	if _crashed or _flare_cooldown > 0.0 or flare_count <= 0:
+		return
+	flare_count = maxi(0, flare_count - 2)
+	_flare_cooldown = 0.35
+	var now_s: float = float(Time.get_ticks_msec()) * 0.001
+	last_flare_time = now_s
+	flare_drop_times.append(now_s)
+	while flare_drop_times.size() > 12:
+		flare_drop_times.pop_front()
+	var b: Basis = global_transform.basis
+	var pos_l: Vector3 = global_position - b.x * 1.2 + b.z * 2.5
+	var pos_r: Vector3 = global_position + b.x * 1.2 + b.z * 2.5
+	if vfx_controller and vfx_controller.has_method("spawn_flare_salvo"):
+		vfx_controller.spawn_flare_salvo(pos_l, pos_r, linear_velocity)
+	if AudioManager._sfx_streams.has("flare_pop"):
+		AudioManager.play_sfx("flare_pop", "Exterior", -2.0)
+	elif AudioManager._sfx_streams.has("flare_deploy"):
+		AudioManager.play_sfx("flare_deploy", "Exterior", -2.0)
+	else:
+		AudioManager.play_sfx("gear_move", "Exterior", -7.0, 2.2)
+	GameState.notify("FLARE SALVO", "Kalan: %d" % flare_count, Color(1.0, 0.78, 0.25))
+
+
+func get_recent_flare_count(window_s: float = 2.8) -> int:
+	var now_s: float = float(Time.get_ticks_msec()) * 0.001
+	var count: int = 0
+	for t: float in flare_drop_times:
+		if (now_s - t) <= window_s:
+			count += 1
+	return count
 
 
 func _trigger_crash(reason: String) -> void:
@@ -706,12 +948,16 @@ func _trigger_crash(reason: String) -> void:
 		return
 	_crashed = true
 	_crash_timer = 0.0
+	_crash_reason = reason
+	hull_hp = 0.0
 	if camera_ref:
 		camera_ref.add_trauma(0.95)
 	if vfx_controller and vfx_controller.has_method("spawn_explosion"):
 		vfx_controller.spawn_explosion(global_position, 2.2)
 	AudioManager.play_delayed_explosion(global_position, global_position, 1.5)
 	GameState.notify("UÇAK DÜŞTÜ", reason, Color(1.0, 0.25, 0.2))
+	if not GameState.qa_mode:
+		GameState.crash_state_changed.emit(true, reason)
 	aircraft_crashed.emit(reason)
 
 
@@ -743,10 +989,28 @@ func _update_articulated_nodes(delta: float) -> void:
 		_gear_nose.rotation_degrees.x = g_rot
 	if _gear_left:
 		_gear_left.visible = gear_anim > 0.04
-		_gear_left.rotation_degrees.z = -g_rot
+		_gear_left.rotation_degrees.z = g_rot
 	if _gear_right:
 		_gear_right.visible = gear_anim > 0.04
-		_gear_right.rotation_degrees.z = g_rot
+		_gear_right.rotation_degrees.z = -g_rot
+
+	var door_open: float = clampf(gear_anim * 2.4, 0.0, 1.0)
+	for gd in _gear_doors:
+		if is_instance_valid(gd):
+			var dname: String = gd.name
+			if dname.ends_with("_L") or dname.contains("Left"):
+				gd.rotation_degrees.z = -door_open * 85.0
+			elif dname.ends_with("_R") or dname.contains("Right"):
+				gd.rotation_degrees.z = door_open * 85.0
+			else:
+				gd.rotation_degrees.z = door_open * 85.0
+
+	if _weapon_bay_l:
+		_weapon_bay_l.rotation_degrees.z = -_weapon_bay_anim * 85.0
+	if _weapon_bay_r:
+		_weapon_bay_r.rotation_degrees.z = _weapon_bay_anim * 85.0
+	if _tailhook_piv:
+		_tailhook_piv.rotation_degrees.x = tailhook_anim * 48.0
 
 	if _stick_piv:
 		_stick_piv.rotation_degrees.x = ctrl_pitch * 14.0
@@ -770,8 +1034,19 @@ func _update_g_physiology(delta: float) -> void:
 	g_redout = lerpf(g_redout, target_ro, clampf(delta * 4.5, 0.0, 1.0))
 
 
+func _get_all_hostiles() -> Array[Node3D]:
+	var hostiles: Array[Node3D] = []
+	for grp_name: String in ["target_drones", "aggressors"]:
+		for n in get_tree().get_nodes_in_group(grp_name):
+			if n is Node3D and is_instance_valid(n):
+				var dn := n as Node3D
+				if not hostiles.has(dn):
+					hostiles.append(dn)
+	return hostiles
+
+
 func _cycle_target_lock() -> void:
-	var drones := get_tree().get_nodes_in_group("target_drones")
+	var drones: Array[Node3D] = _get_all_hostiles()
 	if drones.is_empty():
 		locked_target = null
 		lock_progress = 0.0
@@ -780,25 +1055,23 @@ func _cycle_target_lock() -> void:
 	if locked_target and is_instance_valid(locked_target):
 		best_idx = drones.find(locked_target)
 	var next_idx := (best_idx + 1) % drones.size()
-	locked_target = drones[next_idx] as Node3D
+	locked_target = drones[next_idx]
 	lock_progress = 0.15
 	AudioManager.play_sfx("lock_search", "Warnings", -5.0)
 
 
 func _update_radar_lock(delta: float) -> void:
 	if locked_target == null or not is_instance_valid(locked_target):
-		var drones := get_tree().get_nodes_in_group("target_drones")
+		var drones: Array[Node3D] = _get_all_hostiles()
 		var fwd := -global_transform.basis.z
 		var best_dist := 18000.0
-		for d in drones:
-			if d is Node3D and is_instance_valid(d):
-				var dn := d as Node3D
-				var to_d := dn.global_position - global_position
-				var dist := to_d.length()
-				if dist < best_dist and to_d.normalized().dot(fwd) > 0.70:
-					best_dist = dist
-					locked_target = dn
-					lock_progress = 0.0
+		for dn in drones:
+			var to_d := dn.global_position - global_position
+			var dist := to_d.length()
+			if dist < best_dist and to_d.normalized().dot(fwd) > 0.70:
+				best_dist = dist
+				locked_target = dn
+				lock_progress = 0.0
 		return
 
 	var to_t := locked_target.global_position - global_position
@@ -815,21 +1088,48 @@ func _update_radar_lock(delta: float) -> void:
 			locked_target = null
 
 
+func get_selected_weapon_name() -> String:
+	match selected_weapon:
+		0:
+			return "GÖKDOĞAN BVR"
+		1:
+			return "BOZDOĞAN WVR"
+		_:
+			return "20MM DÖNER TOP"
+
+
 func _try_fire_missile() -> void:
-	if _missile_cooldown > 0.0 or gokdogan_count <= 0:
+	if _crashed or _missile_cooldown > 0.0:
 		return
+	var use_bozdogan: bool = (selected_weapon == 1)
+	if selected_weapon == 2:
+		if gokdogan_count > 0:
+			use_bozdogan = false
+		elif bozdogan_count > 0:
+			use_bozdogan = true
+		else:
+			return
+	if use_bozdogan:
+		if bozdogan_count <= 0:
+			return
+		bozdogan_count -= 1
+	else:
+		if gokdogan_count <= 0:
+			return
+		gokdogan_count -= 1
+
 	if locked_target == null or not is_instance_valid(locked_target):
 		_cycle_target_lock()
-	gokdogan_count -= 1
 	_missile_cooldown = 0.75
+	_weapon_bay_timer = 0.9
 	AudioManager.play_sfx("missile_launch", "Exterior", -1.0)
 	if camera_ref:
 		camera_ref.add_trauma(0.32)
-	missile_fired.emit(locked_target)
+	missile_fired.emit(locked_target, use_bozdogan)
 
 
 func _try_fire_cannon() -> void:
-	if _cannon_cooldown > 0.0 or cannon_ammo <= 0:
+	if _crashed or _cannon_cooldown > 0.0 or cannon_ammo <= 0:
 		return
 	cannon_ammo -= 1
 	_cannon_cooldown = 0.055
@@ -840,12 +1140,76 @@ func _try_fire_cannon() -> void:
 		GameState.world_ref.spawn_cannon_round(muzzle, -b.z, linear_velocity)
 
 
+func _compute_rwr_status() -> Dictionary:
+	var threat: bool = false
+	var bearing_deg: float = 0.0
+	var best_dist: float = INF
+	for m in GameState.active_enemy_missiles:
+		if m is Node3D and is_instance_valid(m):
+			var mn := m as Node3D
+			var to_m: Vector3 = mn.global_position - global_position
+			var dist_sq: float = to_m.length_squared()
+			if dist_sq < best_dist:
+				best_dist = dist_sq
+				threat = true
+				bearing_deg = fposmod(rad_to_deg(atan2(to_m.x, -to_m.z)), 360.0)
+	return {"rwr_threat": threat, "rwr_bearing_deg": bearing_deg}
+
+
+func _compute_ils_status() -> Dictionary:
+	var empty_res := {
+		"ils_active": false,
+		"ils_loc_err": 0.0,
+		"ils_gs_err": 0.0,
+		"ils_dist_km": 0.0,
+		"ils_target_name": "",
+	}
+	if on_ground or not (gear_down or flaps_down or GameState.current_scenario == GameState.Scenario.CARRIER_APPROACH):
+		return empty_res
+	if GameState.world_ref == null:
+		return empty_res
+	var carrier_ils: Dictionary = {}
+	var airbase_ils: Dictionary = {}
+	if GameState.world_ref.tcg_anadolu and GameState.world_ref.tcg_anadolu.has_method("get_ils_deviation"):
+		carrier_ils = GameState.world_ref.tcg_anadolu.get_ils_deviation(global_position)
+	if GameState.world_ref.airbase and GameState.world_ref.airbase.has_method("get_ils_deviation"):
+		airbase_ils = GameState.world_ref.airbase.get_ils_deviation(global_position)
+
+	var c_act: bool = bool(carrier_ils.get("active", false))
+	var a_act: bool = bool(airbase_ils.get("active", false))
+	var chosen: Dictionary = {}
+	if c_act and a_act:
+		if GameState.current_scenario == GameState.Scenario.CARRIER_APPROACH or GameState.current_scenario == GameState.Scenario.FLEET_DEFENSE:
+			chosen = carrier_ils
+		elif float(carrier_ils.get("dist_km", 99.0)) <= float(airbase_ils.get("dist_km", 99.0)):
+			chosen = carrier_ils
+		else:
+			chosen = airbase_ils
+	elif c_act:
+		chosen = carrier_ils
+	elif a_act:
+		chosen = airbase_ils
+
+	if chosen.is_empty():
+		return empty_res
+	return {
+		"ils_active": true,
+		"ils_loc_err": float(chosen.get("loc_err", 0.0)),
+		"ils_gs_err": float(chosen.get("gs_err", 0.0)),
+		"ils_dist_km": float(chosen.get("dist_km", 0.0)),
+		"ils_target_name": str(chosen.get("target_name", "")),
+	}
+
+
 func get_flight_telemetry() -> Dictionary:
 	var fwd := -global_transform.basis.z
 	var h_xz := Vector2(fwd.x, fwd.z)
 	var hdg := fposmod(rad_to_deg(atan2(h_xz.x, -h_xz.y)), 360.0)
 	var pitch_d := rad_to_deg(asin(clampf(fwd.y, -1.0, 1.0)))
 	var roll_d := rad_to_deg(atan2(-global_transform.basis.x.y, global_transform.basis.y.y))
+	var rwr: Dictionary = _compute_rwr_status()
+	var ils_allowed: bool = (not on_ground) and (gear_down or flaps_down or GameState.current_scenario == GameState.Scenario.CARRIER_APPROACH)
+	var ils: Dictionary = _compute_ils_status() if ils_allowed else {}
 	return {
 		"ias_knots": ias_mps * 1.94384,
 		"tas_mps": tas_mps,
@@ -865,6 +1229,7 @@ func get_flight_telemetry() -> Dictionary:
 		"fuel_pct": fuel_pct,
 		"gear_down": gear_down,
 		"flaps_down": flaps_down,
+		"tailhook_down": tailhook_down,
 		"brake_on": wheel_brake_on or air_brake_on,
 		"canopy_open": canopy_open,
 		"autopilot_on": autopilot_on,
@@ -875,8 +1240,22 @@ func get_flight_telemetry() -> Dictionary:
 		"on_ground": on_ground,
 		"on_carrier": on_carrier,
 		"selected_weapon": selected_weapon,
+		"weapon_name": get_selected_weapon_name(),
 		"gokdogan_count": gokdogan_count,
+		"bozdogan_count": bozdogan_count,
 		"cannon_ammo": cannon_ammo,
+		"flare_count": flare_count,
+		"hull_hp": hull_hp,
+		"engine_damage": engine_damage,
+		"crashed": _crashed,
+		"crash_reason": _crash_reason,
+		"rwr_threat": bool(rwr.get("rwr_threat", false)),
+		"rwr_bearing_deg": float(rwr.get("rwr_bearing_deg", 0.0)),
+		"ils_active": ils_allowed and bool(ils.get("ils_active", false)),
+		"ils_loc_err": float(ils.get("ils_loc_err", 0.0)),
+		"ils_gs_err": float(ils.get("ils_gs_err", 0.0)),
+		"ils_dist_km": float(ils.get("ils_dist_km", 0.0)),
+		"ils_target_name": str(ils.get("ils_target_name", "")),
 		"locked_target": locked_target,
 		"lock_progress": lock_progress,
 		"flight_path_vel": linear_velocity,
@@ -893,6 +1272,8 @@ func capture_replay_frame() -> Dictionary:
 		"gear": gear_anim,
 		"flap": flap_anim,
 		"canopy": canopy_anim,
+		"tailhook": tailhook_anim,
+		"bay": _weapon_bay_anim,
 		"pitch": ctrl_pitch,
 		"roll": ctrl_roll,
 		"yaw": ctrl_yaw,
@@ -905,6 +1286,8 @@ func apply_replay_frame(f: Dictionary) -> void:
 	gear_anim = float(f["gear"])
 	flap_anim = float(f["flap"])
 	canopy_anim = float(f["canopy"])
+	tailhook_anim = float(f.get("tailhook", 0.0))
+	_weapon_bay_anim = float(f.get("bay", 0.0))
 	ctrl_pitch = float(f["pitch"])
 	ctrl_roll = float(f["roll"])
 	ctrl_yaw = float(f["yaw"])

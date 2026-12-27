@@ -1,0 +1,12 @@
+{
+	"avg_fps": 57.8,
+	"carrier_landing_score": 82,
+	"carrier_wire": 3,
+	"crashed_unexpected": false,
+	"kills": 2,
+	"max_cloud_immersion": 1.0,
+	"min_fps": 53.0,
+	"missiles_spoofed": 1,
+	"takeoff_agl_m": 234.3,
+	"zero_drift_pass": true
+}

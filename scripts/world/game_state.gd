@@ -7,6 +7,8 @@ enum Scenario {
 	NIGHT_FLIGHT,
 	RUNWAY_TAKEOFF,
 	VIADUCT_LOW_PASS,
+	DOGFIGHT_INTERCEPT,
+	FLEET_DEFENSE,
 }
 
 enum QualityLevel {
@@ -31,6 +33,8 @@ signal time_of_day_changed(hours: float)
 signal quality_changed(level: int)
 signal toast_requested(title: String, body: String, color: Color)
 signal radio_subtitle(speaker: String, text: String, duration: float)
+signal landing_graded(grade: Dictionary)
+signal crash_state_changed(is_crashed: bool, reason: String)
 
 var current_scenario: int = Scenario.FREE_FLIGHT_AIR
 var quality_level: int = QualityLevel.HIGH
@@ -40,7 +44,7 @@ var invert_pitch: bool = false
 var mouse_sensitivity: float = 1.0
 var qa_mode: bool = false
 
-var time_of_day_hours: float = 15.85
+var time_of_day_hours: float = 16.35
 var fog_density: float = 0.000045
 var exposure: float = 1.08
 
@@ -53,6 +57,10 @@ var mouse_flight_enabled: bool = true
 
 var score_kills: int = 0
 var last_landing_grade: Dictionary = {}
+var active_enemy_missiles: Array = []
+var scenario_title: String = "SERBEST UÇUŞ"
+var scenario_objective: String = "Akdeniz Hava Sahası"
+var cloud_immersion: float = 0.0
 var world_ref: Node = null
 var aircraft_ref: Node = null
 
@@ -92,6 +100,9 @@ func _ensure_input_actions() -> void:
 		"toggle_pause": [KEY_ESCAPE],
 		"missile_cam": [KEY_V],
 		"toggle_mouse_flight": [KEY_U],
+		"deploy_flare": [KEY_Z],
+		"retry_checkpoint": [KEY_ENTER, KEY_KP_ENTER],
+		"toggle_tailhook": [KEY_J],
 	}
 	for action_name: String in bindings.keys():
 		if not InputMap.has_action(action_name):

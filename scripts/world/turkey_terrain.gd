@@ -44,21 +44,64 @@ func _build_material() -> void:
 	_terrain_material = ShaderMaterial.new()
 	_terrain_material.shader = sh
 	_terrain_material.set_shader_parameter("world_size", WORLD_SIZE)
-	_terrain_material.set_shader_parameter("satellite_tex", _load_tex("res://assets/terrain/satellite_4k.jpg"))
-	_terrain_material.set_shader_parameter("normal_tex", _load_tex("res://assets/terrain/normal_2k.png"))
-	_terrain_material.set_shader_parameter("splat_tex", _load_tex("res://assets/terrain/splat_2k.png"))
+	_terrain_material.set_shader_parameter("satellite_tex", _load_tex("res://assets/terrain/satellite_4k.jpg", "satellite"))
+	_terrain_material.set_shader_parameter("normal_tex", _load_tex("res://assets/terrain/normal_2k.png", "normal"))
+	_terrain_material.set_shader_parameter("splat_tex", _load_tex("res://assets/terrain/splat_2k.png", "splat"))
+	_terrain_material.set_shader_parameter("road_urban_tex", _load_tex("res://assets/terrain/road_urban_2k.png", "road"))
+	_terrain_material.set_shader_parameter("scrub_detail_tex", _load_tex("res://assets/textures/terrain_scrub_detail.png", "scrub"))
+	_terrain_material.set_shader_parameter("rock_detail_tex", _load_tex("res://assets/textures/terrain_rock_detail.png", "rock"))
+	_terrain_material.set_shader_parameter("urban_detail_tex", _load_tex("res://assets/textures/terrain_urban_detail.png", "urban"))
+	_terrain_material.set_shader_parameter("sun_dir", Vector3(0.4, 0.5, 0.6).normalized())
+	_terrain_material.set_shader_parameter("sun_color", Color(1.0, 0.95, 0.86))
+	_terrain_material.set_shader_parameter("horizon_color", Color(0.58, 0.78, 0.96))
 
 
-func _load_tex(res_path: String) -> Texture2D:
+func _load_tex(res_path: String, fallback_kind: String = "flat") -> Texture2D:
 	if ResourceLoader.exists(res_path):
-		var res = ResourceLoader.load(res_path)
+		var res: Variant = ResourceLoader.load(res_path)
 		if res is Texture2D:
-			return res
-	var img := Image.load_from_file(ProjectSettings.globalize_path(res_path))
-	if img:
-		img.generate_mipmaps()
-		return ImageTexture.create_from_image(img)
-	return null
+			return res as Texture2D
+	var abs_path: String = ProjectSettings.globalize_path(res_path)
+	if FileAccess.file_exists(abs_path):
+		var img := Image.load_from_file(abs_path)
+		if img:
+			img.generate_mipmaps()
+			return ImageTexture.create_from_image(img)
+	return _make_fallback_detail_tex(fallback_kind)
+
+
+func _make_fallback_detail_tex(kind: String) -> ImageTexture:
+	var sz: int = 128
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = kind.hash()
+	for y in range(sz):
+		for x in range(sz):
+			var u: float = float(x) / float(sz)
+			var v: float = float(y) / float(sz)
+			var wave: float = 0.5 + 0.25 * sin(u * TAU * 3.0 + v * TAU * 2.0) + 0.25 * cos(v * TAU * 5.0 - u * TAU * 4.0)
+			var jitter: float = rng.randf_range(-0.08, 0.08)
+			var c: Color = Color(0.5, 0.5, 0.5, 1.0)
+			match kind:
+				"scrub":
+					var g: float = clampf(0.32 + wave * 0.18 + jitter, 0.12, 0.65)
+					c = Color(g * 0.66, g, g * 0.45, 1.0)
+				"rock":
+					var r: float = clampf(0.46 + wave * 0.22 + jitter, 0.18, 0.82)
+					c = Color(r * 1.02, r * 0.98, r * 0.91, 1.0)
+				"urban":
+					var b: float = clampf(0.55 + wave * 0.14 + jitter * 0.7, 0.25, 0.85)
+					var grid: float = 0.88 if (x % 32 < 2 or y % 32 < 2) else 1.0
+					c = Color(b * grid, b * 0.97 * grid, b * 0.91 * grid, 1.0)
+				"normal":
+					c = Color(0.5, 0.5, 1.0, 1.0)
+				"road", "splat":
+					c = Color(0.0, 0.0, 0.0, 1.0)
+				_:
+					c = Color(0.38, 0.42, 0.35, 1.0)
+			img.set_pixel(x, y, c)
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
 
 
 func _sample_grid(gx: int, gz: int) -> float:
@@ -143,14 +186,17 @@ func _build_collision() -> void:
 
 func _build_ocean() -> void:
 	var plane := PlaneMesh.new()
-	plane.size = Vector2(96000.0, 96000.0)
-	plane.subdivide_width = 96
-	plane.subdivide_depth = 96
+	plane.size = Vector2(180000.0, 180000.0)
+	plane.subdivide_width = 112
+	plane.subdivide_depth = 112
 
 	_ocean_material = ShaderMaterial.new()
 	_ocean_material.shader = load("res://shaders/ocean.gdshader") as Shader
 	_ocean_material.set_shader_parameter("world_size", WORLD_SIZE)
-	_ocean_material.set_shader_parameter("splat_tex", _load_tex("res://assets/terrain/splat_2k.png"))
+	_ocean_material.set_shader_parameter("splat_tex", _load_tex("res://assets/terrain/splat_2k.png", "splat"))
+	_ocean_material.set_shader_parameter("sun_dir", Vector3(0.4, 0.5, 0.6).normalized())
+	_ocean_material.set_shader_parameter("sun_color", Color(1.0, 0.95, 0.86))
+	_ocean_material.set_shader_parameter("horizon_color", Color(0.58, 0.78, 0.96))
 
 	_ocean_mesh = MeshInstance3D.new()
 	_ocean_mesh.name = "MediterraneanOcean"
@@ -161,10 +207,16 @@ func _build_ocean() -> void:
 	add_child(_ocean_mesh)
 
 
-func update_sun_params(sun_dir: Vector3, sun_color: Color) -> void:
+func update_sun_params(sun_dir: Vector3, sun_color: Color, horizon_color: Color = Color(0.58, 0.78, 0.96)) -> void:
+	var h_vec := Vector3(horizon_color.r, horizon_color.g, horizon_color.b)
+	if _terrain_material:
+		_terrain_material.set_shader_parameter("sun_dir", sun_dir)
+		_terrain_material.set_shader_parameter("sun_color", sun_color)
+		_terrain_material.set_shader_parameter("horizon_color", h_vec)
 	if _ocean_material:
 		_ocean_material.set_shader_parameter("sun_dir", sun_dir)
 		_ocean_material.set_shader_parameter("sun_color", sun_color)
+		_ocean_material.set_shader_parameter("horizon_color", h_vec)
 
 
 func get_height_at(world_x: float, world_z: float) -> float:
