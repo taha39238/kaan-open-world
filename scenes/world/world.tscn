@@ -1,9 +1,13 @@
-[gd_scene load_steps=5 format=3]
+[gd_scene load_steps=9 format=3]
 
 [ext_resource type="Script" path="res://scripts/world/world_controller.gd" id="1_wc"]
 [ext_resource type="Script" path="res://scripts/world/turkey_terrain.gd" id="2_tt"]
 [ext_resource type="Script" path="res://scripts/world/atmosphere_controller.gd" id="3_ac"]
 [ext_resource type="Script" path="res://scripts/aircraft/water_spray.gd" id="4_ws"]
+[ext_resource type="PackedScene" path="res://scenes/world/tcg_anadolu.tscn" id="5_tcg"]
+[ext_resource type="PackedScene" path="res://scenes/world/airbase.tscn" id="6_ab"]
+[ext_resource type="PackedScene" path="res://scenes/aircraft/kaan.tscn" id="7_kn"]
+[ext_resource type="Script" path="res://scripts/camera/aircraft_camera.gd" id="8_cam"]
 
 [node name="World" type="Node3D"]
 script = ExtResource("1_wc")
@@ -17,7 +21,14 @@ script = ExtResource("3_ac")
 [node name="WaterSprayEffect" type="Node3D" parent="."]
 script = ExtResource("4_ws")
 
-[node name="PreviewCamera" type="Camera3D" parent="."]
+[node name="TCGAnadolu" parent="." instance=ExtResource("5_tcg")]
+
+[node name="CoastalAirbase" parent="." instance=ExtResource("6_ab")]
+
+[node name="KaanAircraft" parent="." instance=ExtResource("7_kn")]
+
+[node name="AircraftCamera" type="Camera3D" parent="."]
+script = ExtResource("8_cam")
 current = true
 far = 85000.0
 fov = 65.0

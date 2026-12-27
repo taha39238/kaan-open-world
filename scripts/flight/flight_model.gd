@@ -445,7 +445,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	var damp_q := clampf(qbar / 6000.0, 0.10, 2.2)
 
 	# Pitch torque (+X local): pilot demand + AoA weathercock stability + pitch damping + FBW level trim
-	var stab_pitch := -165000.0 * damp_q * (alpha - deg_to_rad(1.8))
+	var stab_pitch := -165000.0 * damp_q * (alpha - deg_to_rad(1.1))
 	var damp_pitch := -195000.0 * damp_q * q
 	var cmd_pitch := 420000.0 * ctrl_q * ctrl_pitch
 	# Gentle FBW pitch-rate hold when stick neutral
@@ -749,7 +749,7 @@ func get_flight_telemetry() -> Dictionary:
 	var h_xz := Vector2(fwd.x, fwd.z)
 	var hdg := fposmod(rad_to_deg(atan2(h_xz.x, -h_xz.y)), 360.0)
 	var pitch_d := rad_to_deg(asin(clampf(fwd.y, -1.0, 1.0)))
-	var roll_d := rad_to_deg(atan2(global_transform.basis.x.y, global_transform.basis.y.y))
+	var roll_d := rad_to_deg(atan2(-global_transform.basis.x.y, global_transform.basis.y.y))
 	return {
 		"ias_knots": ias_mps * 1.94384,
 		"tas_mps": tas_mps,
