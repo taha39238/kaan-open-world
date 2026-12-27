@@ -1,0 +1,10 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="PackedScene" path="res://assets/models/gokdogan.glb" id="1_gd"]
+[ext_resource type="Script" path="res://scripts/weapons/gokdogan_missile.gd" id="2_gs"]
+
+[node name="GokdoganMissile" type="Node3D"]
+script = ExtResource("2_gs")
+
+[node name="Model" parent="." instance=ExtResource("1_gd")]
+scale = Vector3(1.3, 1.3, 1.3)

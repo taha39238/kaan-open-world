@@ -191,7 +191,7 @@ func _rebuild_trails() -> void:
 		if pts.size() < 2:
 			continue
 		_trail_imm.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
-		var n := pts.size()
+		var n: int = pts.size()
 		for i in range(n):
 			var a := (1.0 - float(i) / float(n - 1)) * 0.42
 			var w := 0.14 + (float(i) / float(n)) * 0.35

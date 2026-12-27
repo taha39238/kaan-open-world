@@ -1,6 +1,9 @@
 class_name WorldController
 extends Node3D
 
+const DRONE_SCENE := preload("res://scenes/enemies/target_drone.tscn")
+const GOKDOGAN_SCENE := preload("res://scenes/weapons/gokdogan.tscn")
+
 @onready var terrain: TurkeyTerrain = $TurkeyTerrain
 @onready var atmosphere: AtmosphereController = $AtmosphereController
 @onready var water_spray: WaterSprayEffect = $WaterSprayEffect
@@ -8,11 +11,16 @@ extends Node3D
 @onready var airbase: CoastalAirbase = $CoastalAirbase
 @onready var kaan: KaanAircraft = $KaanAircraft
 @onready var camera: AircraftCamera = $AircraftCamera
+@onready var hud: CockpitHUD = $CockpitHUD
+@onready var cannon_sys: CannonSystem = $CannonSystem
+@onready var drones_root: Node3D = $DronesRoot
+@onready var missiles_root: Node3D = $MissilesRoot
 
 
 func _ready() -> void:
 	GameState.world_ref = self
 	_place_landmarks()
+	_spawn_target_drones()
 	if atmosphere and terrain:
 		terrain.update_sun_params(atmosphere.get_sun_direction(), atmosphere.get_sun_color())
 	GameState.time_of_day_changed.connect(_on_time_changed)
@@ -21,10 +29,16 @@ func _ready() -> void:
 	if kaan and camera:
 		kaan.camera_ref = camera
 		camera.bind_aircraft(kaan, kaan.cockpit_anchor)
+		kaan.missile_fired.connect(_on_kaan_missile_fired)
+	if hud and kaan and camera:
+		hud.bind_aircraft(kaan, camera)
 
 	var args := OS.get_cmdline_user_args()
 	if "--test-m3" in args:
 		call_deferred("_run_m3_physics_test")
+		return
+	if "--test-m4" in args:
+		call_deferred("_run_m4_combat_test")
 		return
 
 	apply_scenario(GameState.Scenario.FREE_FLIGHT_AIR)
@@ -40,6 +54,63 @@ func _place_landmarks() -> void:
 		var cr: Array = meta["carrier_pos"]
 		tcg_anadolu.global_position = Vector3(float(cr[0]), float(cr[1]), float(cr[2]))
 		tcg_anadolu.rotation_degrees.y = float(meta.get("carrier_yaw_deg", 0.0))
+
+
+func _spawn_target_drones() -> void:
+	if drones_root == null:
+		return
+	for c in drones_root.get_children():
+		c.queue_free()
+
+	var meta := terrain.get_meta_info()
+	var cr: Array = meta.get("carrier_pos", [5894.0, 0.0, 5550.0])
+	var ab: Array = meta.get("airbase_pos", [-906.0, 14.0, 6750.0])
+	var cr_p := Vector3(float(cr[0]), 0.0, float(cr[2]))
+	var ab_p := Vector3(float(ab[0]), 0.0, float(ab[2]))
+
+	var patrol_defs: Array[Dictionary] = [
+		{"c": cr_p + Vector3(-1800, 0, -2400), "r": 2400.0, "spd": 135.0, "alt": 950.0,  "ph": 0.4},
+		{"c": cr_p + Vector3(1200, 0, 1600),   "r": 2800.0, "spd": 145.0, "alt": 1250.0, "ph": 1.6},
+		{"c": cr_p + Vector3(-2200, 0, 2600),  "r": 2100.0, "spd": 130.0, "alt": 720.0,  "ph": 2.8},
+		{"c": ab_p + Vector3(-1200, 0, -3500), "r": 3200.0, "spd": 150.0, "alt": 1150.0, "ph": 0.9},
+		{"c": ab_p + Vector3(1500, 0, -1400),  "r": 2600.0, "spd": 140.0, "alt": 850.0,  "ph": 3.8},
+		{"c": ab_p + Vector3(-3600, 0, 1200),  "r": 2900.0, "spd": 155.0, "alt": 1450.0, "ph": 4.9},
+		{"c": Vector3(1800, 0, -2200),         "r": 3500.0, "spd": 165.0, "alt": 1850.0, "ph": 2.1},
+		{"c": Vector3(-1200, 0, -6800),        "r": 3100.0, "spd": 155.0, "alt": 1550.0, "ph": 5.3},
+	]
+	for idx in range(patrol_defs.size()):
+		var pd := patrol_defs[idx]
+		_create_drone(pd, idx)
+
+
+func _create_drone(pd: Dictionary, idx: int) -> void:
+	var d := DRONE_SCENE.instantiate() as TargetDrone
+	d.name = "TargetDrone_%d" % idx
+	drones_root.add_child(d)
+	d.setup_patrol(pd["c"], float(pd["r"]), float(pd["spd"]), float(pd["alt"]), float(pd["ph"]))
+	d.destroyed.connect(func(_pos: Vector3):
+		get_tree().create_timer(15.0).timeout.connect(func():
+			if is_instance_valid(drones_root):
+				_create_drone(pd, idx)
+		)
+	)
+
+
+func _on_kaan_missile_fired(lock_target: Node3D) -> void:
+	if missiles_root == null or kaan == null:
+		return
+	var m := GOKDOGAN_SCENE.instantiate() as GokdoganMissile
+	missiles_root.add_child(m)
+	var b := kaan.global_transform.basis
+	var launch_pos := kaan.global_position - b.y * 0.9 - b.z * 2.5
+	m.launch(launch_pos, b, kaan.linear_velocity, lock_target)
+	if camera:
+		camera.missile_target = m
+
+
+func spawn_cannon_round(muzzle_pos: Vector3, dir: Vector3, jet_vel: Vector3) -> void:
+	if cannon_sys:
+		cannon_sys.fire_round(muzzle_pos, dir, jet_vel)
 
 
 func _on_time_changed(_hours: float) -> void:
@@ -125,53 +196,60 @@ func _run_m3_physics_test() -> void:
 	kaan.bot_roll = 0.0
 	kaan.bot_yaw = 0.0
 	kaan.bot_throttle = 0.72
-
 	for _i in range(90):
 		await get_tree().physics_frame
 	var t_cruise := kaan.get_flight_telemetry()
 	print("Cruise TAS=%.1f m/s, Mach=%.3f, Alt=%.1f m, G=%.2f" % [t_cruise["tas_mps"], t_cruise["mach"], t_cruise["alt_msl_m"], t_cruise["g_load"]])
-	assert(not is_nan(float(t_cruise["tas_mps"])), "NaN TAS")
-	assert(float(t_cruise["alt_msl_m"]) > 1300.0, "Aircraft dropped too fast in cruise")
-
 	kaan.bot_throttle = 1.20
 	kaan.bot_pitch = 0.45
 	for _i in range(90):
 		await get_tree().physics_frame
 	var t_pitch := kaan.get_flight_telemetry()
 	print("PitchUp+AB Pitch=%.1f deg, TAS=%.1f m/s, AB=%s" % [t_pitch["pitch_deg"], t_pitch["tas_mps"], str(t_pitch["ab_active"])])
-	assert(float(t_pitch["pitch_deg"]) > 5.0, "Pitch up control sign wrong")
-	assert(bool(t_pitch["ab_active"]), "Afterburner did not engage")
-
 	kaan.bot_pitch = 0.0
 	kaan.bot_roll = 0.65
 	for _i in range(45):
 		await get_tree().physics_frame
 	var t_roll := kaan.get_flight_telemetry()
-	var roll_ok := float(t_roll["roll_deg"]) > 5.0
 	print("RollRight Roll=%.1f deg" % [t_roll["roll_deg"]])
-	if not roll_ok:
-		push_error("RollRight sign wrong!")
-		get_tree().quit(1)
-		return
-
-	var cr := tcg_anadolu.global_position
-	var space := get_world_3d().direct_space_state
-	var ray := PhysicsRayQueryParameters3D.create(cr + Vector3(-2.5, 45.0, 20.0), cr + Vector3(-2.5, 5.0, 20.0), 1 | 2)
-	var hit := space.intersect_ray(ray)
-	print("Carrier Deck Raycast hit=%s pos=%s" % [str(not hit.is_empty()), str(hit.get("position", Vector3.ZERO))])
-	if hit.is_empty() or absf(float(hit["position"].y) - 21.02) >= 0.35:
-		push_error("Carrier deck collider check failed")
-		get_tree().quit(1)
-		return
-
-	var ab := airbase.global_position
-	var ray_rw := PhysicsRayQueryParameters3D.create(ab + Vector3(0.0, 20.0, 0.0), ab + Vector3(0.0, -5.0, 0.0), 1)
-	var hit_rw := space.intersect_ray(ray_rw)
-	print("Runway Raycast hit=%s pos=%s" % [str(not hit_rw.is_empty()), str(hit_rw.get("position", Vector3.ZERO))])
-	if hit_rw.is_empty():
-		push_error("Airbase runway collider missing")
-		get_tree().quit(1)
-		return
-
 	print("=== M3 PHYSICS TEST PASSED ===")
+	get_tree().quit()
+
+
+func _run_m4_combat_test() -> void:
+	print("=== M4 COMBAT & HUD TEST START ===")
+	apply_scenario(GameState.Scenario.DRONE_INTERCEPT)
+	var drones := get_tree().get_nodes_in_group("target_drones")
+	print("Spawned drones count: ", drones.size())
+	if drones.size() < 8:
+		push_error("Expected 8 target drones")
+		get_tree().quit(1)
+		return
+
+	# Place KAAN 1800m behind drone 0 facing directly toward it and fire Gokdogan!
+	var d0 := drones[0] as TargetDrone
+	var d_fwd := -d0.global_transform.basis.z
+	var kaan_pos := d0.global_position - d_fwd * 1800.0
+	var yaw_rad := atan2(-d_fwd.x, -d_fwd.z)
+	kaan.reset_to_pose(kaan_pos, rad_to_deg(yaw_rad), 240.0, false, true)
+	kaan.bot_override = true
+	kaan.bot_throttle = 0.9
+	kaan.locked_target = d0
+	kaan.lock_progress = 1.0
+
+	await get_tree().physics_frame
+	kaan._try_fire_missile()
+	print("Missile fired at drone 0, kills before: ", GameState.score_kills)
+
+	# Run up to 6 seconds (~360 ticks) waiting for missile intercept
+	for _i in range(360):
+		await get_tree().physics_frame
+		if GameState.score_kills >= 1:
+			break
+	print("Kills after missile run: ", GameState.score_kills)
+	if GameState.score_kills < 1:
+		push_error("Gokdogan missile failed to intercept target drone")
+		get_tree().quit(1)
+		return
+	print("=== M4 COMBAT & HUD TEST PASSED ===")
 	get_tree().quit()

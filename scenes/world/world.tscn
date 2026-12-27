@@ -1,4 +1,4 @@
-[gd_scene load_steps=9 format=3]
+[gd_scene load_steps=11 format=3]
 
 [ext_resource type="Script" path="res://scripts/world/world_controller.gd" id="1_wc"]
 [ext_resource type="Script" path="res://scripts/world/turkey_terrain.gd" id="2_tt"]
@@ -8,6 +8,8 @@
 [ext_resource type="PackedScene" path="res://scenes/world/airbase.tscn" id="6_ab"]
 [ext_resource type="PackedScene" path="res://scenes/aircraft/kaan.tscn" id="7_kn"]
 [ext_resource type="Script" path="res://scripts/camera/aircraft_camera.gd" id="8_cam"]
+[ext_resource type="PackedScene" path="res://scenes/ui/hud.tscn" id="9_hud"]
+[ext_resource type="Script" path="res://scripts/weapons/cannon_system.gd" id="10_can"]
 
 [node name="World" type="Node3D"]
 script = ExtResource("1_wc")
@@ -32,3 +34,12 @@ script = ExtResource("8_cam")
 current = true
 far = 85000.0
 fov = 65.0
+
+[node name="CannonSystem" type="Node3D" parent="."]
+script = ExtResource("10_can")
+
+[node name="DronesRoot" type="Node3D" parent="."]
+
+[node name="MissilesRoot" type="Node3D" parent="."]
+
+[node name="CockpitHUD" parent="." instance=ExtResource("9_hud")]

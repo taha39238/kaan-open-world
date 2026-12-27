@@ -1,0 +1,10 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="PackedScene" path="res://assets/models/target_drone.glb" id="1_dr"]
+[ext_resource type="Script" path="res://scripts/enemies/target_drone.gd" id="2_ds"]
+
+[node name="TargetDrone" type="Node3D"]
+script = ExtResource("2_ds")
+
+[node name="Model" parent="." instance=ExtResource("1_dr")]
+scale = Vector3(1.4, 1.4, 1.4)
