@@ -22,9 +22,9 @@ signal radio_subtitle(speaker: String, text: String, duration: float)
 
 var current_scenario: int = Scenario.FREE_FLIGHT_AIR
 var quality_level: int = QualityLevel.HIGH
-var time_of_day_hours: float = 17.25
-var fog_density: float = 0.00018
-var exposure: float = 1.05
+var time_of_day_hours: float = 15.85
+var fog_density: float = 0.000045
+var exposure: float = 1.08
 
 var is_paused: bool = false
 var is_photo_mode: bool = false

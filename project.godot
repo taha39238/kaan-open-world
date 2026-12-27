@@ -8,7 +8,7 @@ config_version=5
 
 config/name="KAAN Open World"
 config/description="TUSAŞ KAAN Açık Dünya Uçuş Simülatörü"
-run/main_scene="res://scenes/main.tscn"
+run/main_scene="res://scenes/world/world.tscn"
 config/features=PackedStringArray("4.8", "Forward Plus")
 
 [autoload]

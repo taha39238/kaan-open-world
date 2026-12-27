@@ -1,0 +1,30 @@
+{
+  "region": "Kemer / Tahtali Dagi (Olympos), Antalya - Turkey",
+  "real_dem": true,
+  "lat_min": 36.43,
+  "lat_max": 36.72,
+  "lon_min": 30.36,
+  "lon_max": 30.72,
+  "world_size_m": 32000.0,
+  "hm_res": 1025,
+  "min_height_m": -55.0,
+  "max_height_m": 2344.72021484375,
+  "airbase_pos": [
+    -906.25,
+    14.0,
+    6750.0
+  ],
+  "airbase_yaw_deg": 0.0,
+  "carrier_pos": [
+    5893.75,
+    0.0,
+    5550.0
+  ],
+  "carrier_yaw_deg": 0.0,
+  "air_start_pos": [
+    -3706.25,
+    1450.0,
+    12950.0
+  ],
+  "air_start_yaw_deg": -18.0
+}

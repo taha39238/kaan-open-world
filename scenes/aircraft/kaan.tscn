@@ -1,0 +1,16 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="PackedScene" path="res://assets/models/kaan.glb" id="1_kaan"]
+[ext_resource type="Script" path="res://scripts/flight/flight_model.gd" id="2_fm"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_fuse"]
+size = Vector3(4.2, 1.8, 17.5)
+
+[node name="KaanAircraft" type="RigidBody3D"]
+script = ExtResource("2_fm")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
+shape = SubResource("BoxShape3D_fuse")
+
+[node name="Model" parent="." instance=ExtResource("1_kaan")]
