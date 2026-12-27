@@ -104,9 +104,13 @@ def make_kaan_materials():
     nrm_node.inputs["Strength"].default_value = 0.45
     nt.links.new(tex_nrm.outputs["Color"], nrm_node.inputs["Color"])
     nt.links.new(nrm_node.outputs["Normal"], bsdf.inputs["Normal"])
+    if "Coat Weight" in bsdf.inputs:
+        bsdf.inputs["Coat Weight"].default_value = 0.22
+    if "Coat Roughness" in bsdf.inputs:
+        bsdf.inputs["Coat Roughness"].default_value = 0.26
     mats["body"] = m_body
 
-    # 2. Tail Fin with Turkish Flag + 02 KAAN (2K texture) — RAM stealth finish matching body
+    # 2. Tail Fin with Turkish Flag + 02 KAAN (2K texture) — Have-Glass V stealth clearcoat finish matching body
     m_tail = bpy.data.materials.new("KAAN_Tail_Decal")
     m_tail.use_nodes = True
     nt_t = m_tail.node_tree
@@ -115,8 +119,12 @@ def make_kaan_materials():
     tex_t.image = load_image(TEX_DIR / "kaan_tail.png", "sRGB")
     tex_t.extension = "EXTEND"
     nt_t.links.new(tex_t.outputs["Color"], bsdf_t.inputs["Base Color"])
-    bsdf_t.inputs["Metallic"].default_value = 0.12
-    bsdf_t.inputs["Roughness"].default_value = 0.60
+    bsdf_t.inputs["Metallic"].default_value = 0.24
+    bsdf_t.inputs["Roughness"].default_value = 0.43
+    if "Coat Weight" in bsdf_t.inputs:
+        bsdf_t.inputs["Coat Weight"].default_value = 0.22
+    if "Coat Roughness" in bsdf_t.inputs:
+        bsdf_t.inputs["Coat Roughness"].default_value = 0.26
     mats["tail"] = m_tail
 
     # 3. Cockpit Interior Textured PBR (Carbon coaming, anodized panels, console labels)
@@ -169,8 +177,13 @@ def make_kaan_materials():
         "KAAN_Nozzle_InnerGlow", (0.032, 0.030, 0.032, 1.0), 0.58, 0.72, (0.85, 0.25, 0.04, 1.0), 0.02
     )
 
-    # 6. Stealth Gold-Amber ITO Tinted Canopy Glass & HUD / MFD / Emissives
-    mats["glass"] = _make_simple_mat("KAAN_Canopy_Glass", (0.56, 0.43, 0.18, 1.0), 0.04, 0.12, alpha=0.16)
+    # 6. Stealth Gold-Iridium ITO Tinted Canopy Glass & HUD / MFD / Emissives
+    mats["glass"] = _make_simple_mat("KAAN_Canopy_Glass", (0.58, 0.44, 0.16, 1.0), 0.03, 0.30, alpha=0.22)
+    b_glass = mats["glass"].node_tree.nodes["Principled BSDF"]
+    if "Coat Weight" in b_glass.inputs:
+        b_glass.inputs["Coat Weight"].default_value = 1.0
+    if "Coat Roughness" in b_glass.inputs:
+        b_glass.inputs["Coat Roughness"].default_value = 0.04
     mats["hud"] = _make_simple_mat("KAAN_HUD_Glass", (0.10, 0.82, 0.44, 1.0), 0.04, 0.10, alpha=0.18)
     mats["hud_tint"] = _make_simple_mat("KAAN_HUD_TintGlass", (0.08, 0.62, 0.34, 1.0), 0.04, 0.12, alpha=0.15)
     mats["hud_lens"] = _make_simple_mat(
@@ -216,6 +229,17 @@ def create_mesh_obj(name: str, bm: bmesh.types.BMesh, mat=None, parent=None, loc
     if parent:
         obj.parent = parent
     return obj
+
+
+def _split_sharp_edges(bm: bmesh.types.BMesh, angle_deg: float = 42.0, explicit_edges=None):
+    """Split sharp crease/cap edges so smooth surfaces shade without dark facet bleeding."""
+    thresh = math.radians(angle_deg)
+    to_split = set(explicit_edges) if explicit_edges else set()
+    for e in bm.edges:
+        if not e.is_boundary and e.calc_face_angle(0.0) > thresh:
+            to_split.add(e)
+    if to_split:
+        bmesh.ops.split_edges(bm, edges=list(to_split))
 
 
 def assign_planar_uv(bm: bmesh.types.BMesh, x_range=(-7.0, 7.0), y_range=(-10.5, 10.5)):
@@ -391,65 +415,96 @@ def build_fuselage_and_nacelles(root_empty, mats):
         if 4.8 <= vc.y <= 7.2 and abs(vc.x) <= 0.45 and vc.z > 0.48:
             raise AssertionError(f"Fuselage vertex clips cockpit tub: {tuple(vc)}")
 
-    # Central Aft Tail Sting / Beavertail between twin nozzles
+    # Central Aft Tail Sting / Beavertail between twin nozzles (smooth 14-vertex beveled contour + split chines)
     bm_st = bmesh.new()
     sting_secs = [
-        (-7.60, 0.34, 0.40, -0.32),
-        (-8.45, 0.32, 0.28, -0.24),
-        (-9.15, 0.22, 0.12, -0.09),
-        (-9.72, 0.08, 0.04, -0.02),
+        (-7.55, 0.34, 0.40, -0.32),
+        (-8.00, 0.33, 0.35, -0.28),
+        (-8.45, 0.31, 0.28, -0.24),
+        (-8.85, 0.27, 0.20, -0.17),
+        (-9.20, 0.21, 0.12, -0.09),
+        (-9.50, 0.14, 0.07, -0.05),
+        (-9.75, 0.06, 0.03, -0.02),
     ]
+    n_st = 14
     st_rings = []
+    st_chine_verts = set()
     for sy, shw, szt, szb in sting_secs:
-        spts = [
-            (-shw, sy, (szt + szb) * 0.5),
-            (-shw * 0.6, sy, szt),
-            (0.0, sy, szt + 0.02),
-            (shw * 0.6, sy, szt),
-            (shw, sy, (szt + szb) * 0.5),
-            (shw * 0.6, sy, szb),
-            (0.0, sy, szb - 0.01),
-            (-shw * 0.6, sy, szb),
-        ]
-        st_rings.append([bm_st.verts.new(p) for p in spts])
+        zc_s = (szt + szb) * 0.5
+        spts = []
+        for k in range(7):
+            ang = (k / 7.0) * math.pi
+            sx_pt = -math.cos(ang) * shw
+            arch = math.sin(ang) ** 0.78
+            spts.append((sx_pt, sy, zc_s + (szt - zc_s + 0.02) * arch))
+        for k in range(7):
+            ang = (k / 7.0) * math.pi
+            sx_pt = math.cos(ang) * shw
+            arch = math.sin(ang) ** 0.74
+            spts.append((sx_pt, sy, zc_s - (zc_s - szb + 0.01) * arch))
+        ring_v = [bm_st.verts.new(p) for p in spts]
+        st_chine_verts.add(ring_v[0])
+        st_chine_verts.add(ring_v[7])
+        st_rings.append(ring_v)
     for i in range(len(st_rings) - 1):
-        for j in range(8):
-            jn = (j + 1) % 8
+        for j in range(n_st):
+            jn = (j + 1) % n_st
             bm_st.faces.new((st_rings[i][j], st_rings[i][jn], st_rings[i + 1][jn], st_rings[i + 1][j]))
     bm_st.faces.new(st_rings[0])
     bm_st.faces.new(list(reversed(st_rings[-1])))
     bmesh.ops.recalc_face_normals(bm_st, faces=bm_st.faces)
     assign_planar_uv(bm_st)
-    create_mesh_obj("CentralTailSting", bm_st, mat=mats["body"], parent=fuse)
+    st_explicit = [e for e in bm_st.edges if e.verts[0] in st_chine_verts and e.verts[1] in st_chine_verts]
+    _split_sharp_edges(bm_st, angle_deg=42.0, explicit_edges=st_explicit)
+    create_mesh_obj("CentralTailSting", bm_st, mat=mats["body"], parent=fuse, smooth=True)
 
-    # Outer Angular Stealth Tailbooms flanking nozzles
+    # Outer Stealth Tailbooms flanking nozzles (smooth 14-vertex beveled contour + split lateral chine)
     for side, sx in [("L", -1.0), ("R", 1.0)]:
         bm_tb = bmesh.new()
         tb_secs = [
-            (-5.40, 1.18, 1.62, 0.34, -0.26),
+            (-5.35, 1.18, 1.62, 0.34, -0.26),
+            (-6.05, 1.21, 1.71, 0.36, -0.23),
             (-6.80, 1.24, 1.78, 0.36, -0.20),
+            (-7.55, 1.25, 1.78, 0.34, -0.17),
             (-8.30, 1.26, 1.76, 0.30, -0.14),
-            (-9.60, 1.28, 1.56, 0.14, -0.05),
+            (-8.98, 1.27, 1.68, 0.22, -0.09),
+            (-9.62, 1.28, 1.56, 0.14, -0.05),
         ]
         t_rings = []
+        tb_chine_verts = set()
         for ty, xi, xo, zt, zb in tb_secs:
-            tpts = [
-                (sx * xi, ty, zt),
-                (sx * ((xi + xo) * 0.5), ty, zt + 0.06),
-                (sx * xo, ty, (zt + zb) * 0.5 + 0.04),
-                (sx * xo * 0.96, ty, zb),
-                (sx * xi, ty, zb),
-            ]
-            t_rings.append([bm_tb.verts.new(p) for p in tpts])
+            z_ch = (zt + zb) * 0.5 + 0.03
+            tpts = []
+            # 7 smooth arched top points from inboard xi to outer lateral chine xo
+            for k in range(7):
+                t = k / 6.0
+                px = xi + (xo - xi) * (t ** 0.92)
+                arch = math.sin(t * math.pi)
+                pz = zt * (1.0 - t) + z_ch * t + 0.075 * arch
+                tpts.append((sx * px, ty, pz))
+            # 7 smooth contoured bottom points from outer chine back to inboard bottom xi
+            for k in range(1, 7):
+                t = k / 6.0
+                px = xo * (1.0 - 0.03 * math.sin(t * math.pi)) * (1.0 - t) + xi * t
+                arch = math.sin(t * math.pi)
+                pz = z_ch * (1.0 - t) + zb * t - 0.045 * arch
+                tpts.append((sx * px, ty, pz))
+            tpts.append((sx * xi, ty, (zt + zb) * 0.5))
+            ring_v = [bm_tb.verts.new(p) for p in tpts]
+            tb_chine_verts.add(ring_v[6])
+            t_rings.append(ring_v)
+        n_tb = len(t_rings[0])
         for i in range(len(t_rings) - 1):
-            for j in range(5):
-                jn = (j + 1) % 5
+            for j in range(n_tb):
+                jn = (j + 1) % n_tb
                 bm_tb.faces.new((t_rings[i][j], t_rings[i][jn], t_rings[i + 1][jn], t_rings[i + 1][j]))
         bm_tb.faces.new(t_rings[0])
         bm_tb.faces.new(list(reversed(t_rings[-1])))
         bmesh.ops.recalc_face_normals(bm_tb, faces=bm_tb.faces)
         assign_planar_uv(bm_tb)
-        create_mesh_obj(f"TailBoom_{side}", bm_tb, mat=mats["body"], parent=fuse)
+        tb_explicit = [e for e in bm_tb.edges if e.verts[0] in tb_chine_verts and e.verts[1] in tb_chine_verts]
+        _split_sharp_edges(bm_tb, angle_deg=42.0, explicit_edges=tb_explicit)
+        create_mesh_obj(f"TailBoom_{side}", bm_tb, mat=mats["body"], parent=fuse, smooth=True)
 
     # Smooth Beveled Swept Trapezoidal DSI Side Intakes + Compression Bump + Deep S-Duct
     for side, sx in [("L", -1.0), ("R", 1.0)]:
@@ -467,18 +522,21 @@ def build_fuselage_and_nacelles(root_empty, mats):
         i_rings = []
         for iy, xi, xo, zt, zb, sweep_off in raw_secs:
             ym = iy - sweep_off
-            xm = (xi + xo) * 0.5
-            zm = (zt + zb) * 0.5
-            pts_in = [
-                (sx * xi, iy, zt),
-                (sx * xm, iy - sweep_off * 0.45, zt + 0.03),
-                (sx * xo, ym, zt - 0.05),
-                (sx * (xo + 0.04), ym - sweep_off * 0.25, zm),
-                (sx * (xo - 0.06), ym - sweep_off * 0.5, zb + 0.06),
-                (sx * xm, iy - sweep_off * 0.4, zb - 0.02),
-                (sx * xi, iy, zb),
-                (sx * xi, iy, zm),
-            ]
+            zc_i = (zt + zb) * 0.5
+            hz_i = (zt - zb) * 0.5
+            pts_in = []
+            # 11 smooth outer cheek & belly arc vertices around intake cowl + 3 inboard wall vertices
+            for k in range(11):
+                ang = (k / 10.0) * math.pi  # 0 (top inboard) -> pi/2 (outer cheek) -> pi (bottom inboard)
+                s_x = math.sin(ang) ** 0.72
+                c_z = math.cos(ang)
+                px = xi + (xo - xi + 0.03 * math.sin(ang)) * s_x
+                pz = zc_i + hz_i * c_z + 0.035 * math.sin(ang * 2.0) * (1.0 if c_z > 0 else -0.4)
+                py = iy - sweep_off * (s_x ** 0.85)
+                pts_in.append((sx * px, py, pz))
+            for k in range(1, 3):
+                t_in = k / 3.0
+                pts_in.append((sx * xi, iy, zb + (zt - zb) * t_in))
             i_rings.append([bm_in.verts.new(p) for p in pts_in])
         n_ir = len(i_rings[0])
         for k in range(len(i_rings) - 1):
@@ -489,6 +547,10 @@ def build_fuselage_and_nacelles(root_empty, mats):
         bm_in.faces.new(list(reversed(i_rings[-1])))
         bmesh.ops.recalc_face_normals(bm_in, faces=bm_in.faces)
         assign_planar_uv(bm_in)
+        # Split ONLY sharp intake lip & rear cap edges while keeping curved exterior surfaces silky smooth
+        lip_verts = set(i_rings[0]) | set(i_rings[-1])
+        lip_edges = [e for e in bm_in.edges if e.verts[0] in lip_verts and e.verts[1] in lip_verts]
+        _split_sharp_edges(bm_in, angle_deg=44.0, explicit_edges=lip_edges)
         create_mesh_obj(f"IntakeCowl_{side}", bm_in, mat=mats["body"], parent=fuse, smooth=True)
 
         bm_dsi = bmesh.new()
@@ -525,61 +587,112 @@ def build_fuselage_and_nacelles(root_empty, mats):
             bm_sh.faces.new((ring_f[i], ring_b[i], ring_b[inext], ring_f[inext]))
         bmesh.ops.recalc_face_normals(bm_sh, faces=bm_sh.faces)
         assign_planar_uv(bm_sh)
-        create_mesh_obj(f"NozzleCollar_{side}", bm_sh, mat=mats["gunmetal"], parent=nz_pivot)
+        _split_sharp_edges(bm_sh, angle_deg=42.0)
+        create_mesh_obj(f"NozzleCollar_{side}", bm_sh, mat=mats["gunmetal"], parent=nz_pivot, smooth=True)
 
+        # Beveled 3D F110 Turkey-Feather Petals with smooth metallic highlight crowns & >45 deg split edges
         bm_petals = bmesh.new()
         uv_p = bm_petals.loops.layers.uv.verify()
         n_petals = 16
+        u_cols = [-1.0, -0.76, 0.0, 0.76, 1.0]
+        u_uvs = [0.0, 0.14, 0.5, 0.86, 1.0]
         for k in range(n_petals):
             a_center = (k / float(n_petals)) * math.tau
             is_outer = (k % 2 == 0)
-            r0 = 0.545 if is_outer else 0.520
-            r1 = 0.445 if is_outer else 0.420
-            half_ang0 = math.radians(13.5 if is_outer else 12.0)
-            half_ang1 = math.radians(11.0 if is_outer else 9.8)
-            y0, y_mid, y1 = 0.02, -0.44, -0.90
-            r_mid = r0 * 0.48 + r1 * 0.52
-            half_ang_mid = half_ang0 * 0.5 + half_ang1 * 0.5
-            t_wall = 0.018
-
+            r0 = 0.548 if is_outer else 0.520
+            r1 = 0.445 if is_outer else 0.418
+            half_ang0 = math.radians(13.2 if is_outer else 11.8)
+            half_ang1 = math.radians(10.8 if is_outer else 9.6)
             rows_spec = [
-                (y0, r0, half_ang0, 1.0),
-                (y_mid, r_mid, half_ang_mid, 0.5),
-                (y1, r1, half_ang1, 0.0),
+                (0.03,  r0,                         half_ang0,                         1.00),
+                (-0.22, r0 * 0.74 + r1 * 0.26,      half_ang0 * 0.75 + half_ang1 * 0.25, 0.72),
+                (-0.56, r0 * 0.36 + r1 * 0.64,      half_ang0 * 0.38 + half_ang1 * 0.62, 0.36),
+                (-0.91, r1,                         half_ang1,                         0.00),
             ]
+            t_wall = 0.020
+            n_cols = len(u_cols)
+            n_rows = len(rows_spec)
             top_rows, bot_rows = [], []
-            for yv, rv, ha, v_uv in rows_spec:
+            for ri_idx, (yv, rv, ha, v_uv) in enumerate(rows_spec):
                 tr, br = [], []
-                for li, s_u in enumerate([-1.0, 0.0, 1.0]):
+                end_taper = 0.62 if ri_idx == n_rows - 1 else 1.0
+                for ci_idx, (s_u, u_val) in enumerate(zip(u_cols, u_uvs)):
                     ang = a_center + s_u * ha
-                    crown = 0.010 if li == 1 else 0.0
-                    cx_o, cz_o = math.cos(ang) * (rv + crown), math.sin(ang) * (rv + crown)
-                    cx_i, cz_i = math.cos(ang) * (rv - t_wall), math.sin(ang) * (rv - t_wall)
-                    tr.append((bm_petals.verts.new((cx_o, yv, cz_o)), li * 0.5, v_uv))
-                    br.append((bm_petals.verts.new((cx_i, yv, cz_i)), li * 0.5, v_uv))
+                    edge_bevel = -0.006 if abs(s_u) > 0.95 else 0.0
+                    crown = 0.011 if abs(s_u) < 0.05 else (0.005 if abs(s_u) < 0.85 else 0.0)
+                    r_out = rv + crown + edge_bevel * end_taper
+                    r_in = rv - t_wall * end_taper
+                    cx_o, cz_o = math.cos(ang) * r_out, math.sin(ang) * r_out
+                    cx_i, cz_i = math.cos(ang) * r_in, math.sin(ang) * r_in
+                    tr.append((bm_petals.verts.new((cx_o, yv, cz_o)), u_val, v_uv))
+                    br.append((bm_petals.verts.new((cx_i, yv, cz_i)), u_val, v_uv))
                 top_rows.append(tr)
                 bot_rows.append(br)
 
-            for ri in range(2):
-                for ci in range(2):
-                    f_out = bm_petals.faces.new((top_rows[ri][ci][0], top_rows[ri + 1][ci][0], top_rows[ri + 1][ci + 1][0], top_rows[ri][ci + 1][0]))
-                    uvs_o = [(top_rows[ri][ci][1], top_rows[ri][ci][2]), (top_rows[ri + 1][ci][1], top_rows[ri + 1][ci][2]), (top_rows[ri + 1][ci + 1][1], top_rows[ri + 1][ci + 1][2]), (top_rows[ri][ci + 1][1], top_rows[ri][ci + 1][2])]
+            for ri in range(n_rows - 1):
+                for ci in range(n_cols - 1):
+                    f_out = bm_petals.faces.new((
+                        top_rows[ri][ci][0], top_rows[ri + 1][ci][0],
+                        top_rows[ri + 1][ci + 1][0], top_rows[ri][ci + 1][0],
+                    ))
+                    uvs_o = [
+                        (top_rows[ri][ci][1], top_rows[ri][ci][2]),
+                        (top_rows[ri + 1][ci][1], top_rows[ri + 1][ci][2]),
+                        (top_rows[ri + 1][ci + 1][1], top_rows[ri + 1][ci + 1][2]),
+                        (top_rows[ri][ci + 1][1], top_rows[ri][ci + 1][2]),
+                    ]
                     for lp, uv in zip(f_out.loops, uvs_o):
                         lp[uv_p].uv = uv
-                    f_in = bm_petals.faces.new((bot_rows[ri][ci][0], bot_rows[ri][ci + 1][0], bot_rows[ri + 1][ci + 1][0], bot_rows[ri + 1][ci][0]))
+                    f_in = bm_petals.faces.new((
+                        bot_rows[ri][ci][0], bot_rows[ri][ci + 1][0],
+                        bot_rows[ri + 1][ci + 1][0], bot_rows[ri + 1][ci][0],
+                    ))
                     for lp, uv in zip(f_in.loops, uvs_o):
                         lp[uv_p].uv = uv
-            for ci in range(2):
-                bm_petals.faces.new((top_rows[2][ci][0], bot_rows[2][ci][0], bot_rows[2][ci + 1][0], top_rows[2][ci + 1][0]))
+                # Closed beveled side walls for each 3D petal
+                f_sl = bm_petals.faces.new((top_rows[ri][0][0], bot_rows[ri][0][0], bot_rows[ri + 1][0][0], top_rows[ri + 1][0][0]))
+                for lp in f_sl.loops:
+                    lp[uv_p].uv = (0.04, top_rows[ri][0][2])
+                f_sr = bm_petals.faces.new((top_rows[ri][-1][0], top_rows[ri + 1][-1][0], bot_rows[ri + 1][-1][0], bot_rows[ri][-1][0]))
+                for lp in f_sr.loops:
+                    lp[uv_p].uv = (0.96, top_rows[ri][-1][2])
+            for ci in range(n_cols - 1):
+                f_te = bm_petals.faces.new((top_rows[-1][ci][0], bot_rows[-1][ci][0], bot_rows[-1][ci + 1][0], top_rows[-1][ci + 1][0]))
+                for lp in f_te.loops:
+                    lp[uv_p].uv = (0.5, 0.02)
+                f_le = bm_petals.faces.new((top_rows[0][ci][0], top_rows[0][ci + 1][0], bot_rows[0][ci + 1][0], bot_rows[0][ci][0]))
+                for lp in f_le.loops:
+                    lp[uv_p].uv = (0.5, 0.98)
 
+            # Beveled tapered actuator hinge fairing on outer petals
             if is_outer:
-                ax, az = math.cos(a_center) * (r0 + 0.018), math.sin(a_center) * (r0 + 0.018)
-                ret_a = bmesh.ops.create_cube(bm_petals, size=0.045)
-                for v in ret_a["verts"]:
-                    v.co = Vector((ax + v.co.x * 0.8, -0.04 + v.co.y * 4.2, az + v.co.z * 0.8))
+                rib_secs = [(0.05, r0 + 0.026, 0.017), (-0.28, r0 * 0.72 + r1 * 0.28 + 0.016, 0.012)]
+                rib_rings = []
+                for ry, rr, hw_r in rib_secs:
+                    c_a, s_a = math.cos(a_center), math.sin(a_center)
+                    tx_a, tz_a = -s_a, c_a
+                    r_pts = [
+                        (c_a * (rr - 0.014) - tx_a * hw_r, ry, s_a * (rr - 0.014) - tz_a * hw_r),
+                        (c_a * rr - tx_a * hw_r * 0.65, ry, s_a * rr - tz_a * hw_r * 0.65),
+                        (c_a * (rr + 0.008), ry, s_a * (rr + 0.008)),
+                        (c_a * rr + tx_a * hw_r * 0.65, ry, s_a * rr + tz_a * hw_r * 0.65),
+                        (c_a * (rr - 0.014) + tx_a * hw_r, ry, s_a * (rr - 0.014) + tz_a * hw_r),
+                    ]
+                    rib_rings.append([bm_petals.verts.new(p) for p in r_pts])
+                for j in range(5):
+                    jn = (j + 1) % 5
+                    f_rb = bm_petals.faces.new((rib_rings[0][j], rib_rings[1][j], rib_rings[1][jn], rib_rings[0][jn]))
+                    for lp in f_rb.loops:
+                        lp[uv_p].uv = (0.5, 0.85)
+                f_rc0 = bm_petals.faces.new(rib_rings[0])
+                f_rc1 = bm_petals.faces.new(list(reversed(rib_rings[1])))
+                for f_rc in (f_rc0, f_rc1):
+                    for lp in f_rc.loops:
+                        lp[uv_p].uv = (0.5, 0.85)
 
         bmesh.ops.recalc_face_normals(bm_petals, faces=bm_petals.faces)
-        create_mesh_obj(f"OuterPetals_{side}", bm_petals, mat=mats["nozzle_ti"], parent=nz_pivot, smooth=False)
+        _split_sharp_edges(bm_petals, angle_deg=45.0)
+        create_mesh_obj(f"OuterPetals_{side}", bm_petals, mat=mats["nozzle_ti"], parent=nz_pivot, smooth=True)
 
         bm_in_nz = bmesh.new()
         ret_in = bmesh.ops.create_cone(bm_in_nz, cap_ends=False, segments=28, radius1=0.45, radius2=0.40, depth=0.50)
@@ -646,8 +759,10 @@ def build_fuselage_and_nacelles(root_empty, mats):
     ret_sb = bmesh.ops.create_cube(bm_sb, size=1.0)
     bmesh.ops.scale(bm_sb, vec=(0.76, 1.45, 0.045), verts=ret_sb["verts"])
     bmesh.ops.translate(bm_sb, vec=(0.0, -0.72, 0.02), verts=ret_sb["verts"])
+    bmesh.ops.recalc_face_normals(bm_sb, faces=bm_sb.faces)
     assign_planar_uv(bm_sb)
-    create_mesh_obj("SpeedBrakePanel", bm_sb, mat=mats["body"], parent=sb_pivot)
+    _split_sharp_edges(bm_sb, angle_deg=42.0)
+    create_mesh_obj("SpeedBrakePanel", bm_sb, mat=mats["body"], parent=sb_pivot, smooth=True)
 
     return fuse
 
@@ -681,14 +796,18 @@ def build_airfoil_wing(name: str, ribs: list, parent, mat):
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     assign_planar_uv(bm)
 
-    # Split sharp leading/trailing edges for crisp stealth lighting
+    # Split sharp leading/trailing edges and root/tip end-cap perimeter edges for crisp stealth lighting
     sharp_v = set()
     for r in sec_rings:
         sharp_v.add(r[0])
         sharp_v.add(r[len(profile_t) - 1])
-    sharp_e = [e for e in bm.edges if e.verts[0] in sharp_v and e.verts[1] in sharp_v]
-    if sharp_e:
-        bmesh.ops.split_edges(bm, edges=sharp_e)
+    cap_v = set(sec_rings[0]) | set(sec_rings[-1])
+    sharp_e = [
+        e for e in bm.edges
+        if (e.verts[0] in sharp_v and e.verts[1] in sharp_v)
+        or (e.verts[0] in cap_v and e.verts[1] in cap_v)
+    ]
+    _split_sharp_edges(bm, angle_deg=42.0, explicit_edges=sharp_e)
 
     return create_mesh_obj(name, bm, mat=mat, parent=parent)
 
@@ -846,7 +965,8 @@ def build_wings_and_tails(fuse, mats):
                 u = (co.y + 1.65) / 3.35 if flip_u else (1.70 - co.y) / 3.35
                 v = co.z / fin_h
                 lp[uv_layer].uv = (max(0.02, min(0.98, u)), max(0.02, min(0.98, v)))
-        create_mesh_obj(f"VerticalTail_{side}", bm_fin, mat=mats["tail"], parent=fin_root)
+        _split_sharp_edges(bm_fin, angle_deg=14.0)
+        create_mesh_obj(f"VerticalTail_{side}", bm_fin, mat=mats["tail"], parent=fin_root, smooth=True)
 
         rud_piv = bpy.data.objects.new(f"Rudder_{side}", None)
         bpy.context.collection.objects.link(rud_piv)
@@ -866,7 +986,8 @@ def build_wings_and_tails(fuse, mats):
             bm_rud.faces.new((r_rings[0][j], r_rings[1][j], r_rings[1][jn], r_rings[0][jn]))
         bmesh.ops.recalc_face_normals(bm_rud, faces=bm_rud.faces)
         assign_planar_uv(bm_rud, (-0.1, 0.1), (-1.2, 0.2))
-        create_mesh_obj(f"RudderMesh_{side}", bm_rud, mat=mats["body"], parent=rud_piv)
+        _split_sharp_edges(bm_rud, angle_deg=14.0)
+        create_mesh_obj(f"RudderMesh_{side}", bm_rud, mat=mats["body"], parent=rud_piv, smooth=True)
 
 
 def _add_cockpit_box(bm: bmesh.types.BMesh, size, loc, rot_deg=(0, 0, 0)):
@@ -1420,7 +1541,9 @@ def build_landing_gear_and_bays(fuse, mats):
     _add_cockpit_box(bm_thk, (0.18, 0.20, 0.12), (0.0, -0.06, 0.0))
     _add_cockpit_box(bm_thk, (0.26, 0.28, 0.11), (0.0, -1.60, -0.035))
     _add_cockpit_box(bm_thk, (0.22, 0.14, 0.09), (0.0, -1.68, -0.095), (28.0, 0.0, 0.0))
-    create_mesh_obj("Tailhook_Bar", bm_thk, mat=mats["gunmetal"], parent=th_piv)
+    bmesh.ops.recalc_face_normals(bm_thk, faces=bm_thk.faces)
+    _split_sharp_edges(bm_thk, angle_deg=42.0)
+    create_mesh_obj("Tailhook_Bar", bm_thk, mat=mats["gunmetal"], parent=th_piv, smooth=True)
 
 
 def _set_gear_doors_qa_open(open_doors: bool):
@@ -1528,6 +1651,26 @@ def main():
     build_canopy_and_cockpit(fuse, mats)
     build_landing_gear_and_bays(fuse, mats)
 
+    required_nodes = [
+        "Cockpit_Camera_Anchor", "HUD_Glass_Quad", "MFD_Left", "MFD_Center", "MFD_Right",
+        "Canopy_Pivot", "Gear_Nose", "Gear_Left", "Gear_Right",
+        "GearDoor_Nose_L", "GearDoor_Nose_R", "GearDoor_Left", "GearDoor_Right",
+        "WeaponBay_L", "WeaponBay_R", "Tailhook_Pivot",
+        "Afterburner_Anchor_L", "Afterburner_Anchor_R", "NozzleGlow_L", "NozzleGlow_R",
+        "Aileron_L", "Aileron_R", "Flap_L", "Flap_R", "Stabilator_L", "Stabilator_R",
+        "Rudder_L", "Rudder_R", "SpeedBrake", "Stick_Pivot", "Throttle_Pivot", "Pilot_Body",
+    ]
+    missing = [n for n in required_nodes if bpy.data.objects.get(n) is None]
+    if missing:
+        raise RuntimeError(f"Missing required articulated KAAN nodes: {missing}")
+
+    total_verts = 0
+    total_tris = 0
+    for obj in bpy.data.objects:
+        if obj.type == "MESH":
+            total_verts += len(obj.data.vertices)
+            total_tris += sum(max(1, len(p.vertices) - 2) for p in obj.data.polygons)
+
     render_qa_shots()
 
     bpy.ops.export_scene.gltf(
@@ -1539,6 +1682,7 @@ def main():
         export_normals=True,
         export_materials="EXPORT",
     )
+    print(f"KAAN mesh totals -> Vertices: {total_verts}, Triangles: {total_tris} (all {len(required_nodes)} nodes verified)")
     print(f"Exported upgraded KAAN GLB to {OUT_GLB}")
 
 

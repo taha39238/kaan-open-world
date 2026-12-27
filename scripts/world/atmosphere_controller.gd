@@ -38,11 +38,12 @@ func _setup_lighting() -> void:
 	sun_light = DirectionalLight3D.new()
 	sun_light.name = "SunLight"
 	sun_light.shadow_enabled = true
-	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun_light.directional_shadow_max_distance = 5200.0
+	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun_light.directional_shadow_max_distance = 1600.0
+	sun_light.directional_shadow_split_1 = 0.06
 	sun_light.directional_shadow_blend_splits = true
-	sun_light.shadow_bias = 0.04
-	sun_light.shadow_normal_bias = 1.6
+	sun_light.shadow_bias = 0.03
+	sun_light.shadow_normal_bias = 1.3
 	add_child(sun_light)
 
 	moon_light = DirectionalLight3D.new()
@@ -63,7 +64,8 @@ func _setup_environment() -> void:
 
 	var sky := Sky.new()
 	sky.sky_material = _sky_mat
-	sky.process_mode = Sky.PROCESS_MODE_REALTIME
+	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
+	sky.radiance_size = Sky.RADIANCE_SIZE_256
 
 	_env = Environment.new()
 	_env.background_mode = Environment.BG_SKY
@@ -74,25 +76,19 @@ func _setup_environment() -> void:
 	_env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	_env.tonemap_exposure = GameState.exposure
 	_env.adjustment_enabled = true
-	_env.adjustment_contrast = 1.08
-	_env.adjustment_saturation = 1.15
+	_env.adjustment_contrast = 1.14
+	_env.adjustment_saturation = 1.12
 	_env.adjustment_brightness = 1.02
-	_env.ssao_enabled = true
-	_env.ssao_radius = 2.2
-	_env.ssao_intensity = 1.20
-	_env.glow_enabled = true
-	_env.glow_intensity = 0.40
-	_env.glow_bloom = 0.08
-	_env.glow_hdr_threshold = 1.08
+	_env.ssao_enabled = false
+	_env.glow_enabled = false
+	_env.glow_intensity = 0.32
+	_env.glow_bloom = 0.06
+	_env.glow_hdr_threshold = 1.18
 	_env.fog_enabled = true
 	_env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
-	_env.fog_density = 0.000014
-	_env.fog_aerial_perspective = 0.92
-	_env.volumetric_fog_enabled = true
-	_env.volumetric_fog_density = 0.000030
-	_env.volumetric_fog_anisotropy = 0.72
-	_env.volumetric_fog_length = 5400.0
-	_env.volumetric_fog_albedo = Color(0.84, 0.90, 0.98)
+	_env.fog_density = 0.000011
+	_env.fog_aerial_perspective = 0.58
+	_env.volumetric_fog_enabled = false
 
 	world_env = WorldEnvironment.new()
 	world_env.name = "WorldEnvironment"
@@ -100,8 +96,66 @@ func _setup_environment() -> void:
 	add_child(world_env)
 
 
+func _load_cloud_noise_tex() -> Texture2D:
+	var res_path := "res://assets/textures/cloud_layer_noise.png"
+	if ResourceLoader.exists(res_path):
+		var res: Variant = ResourceLoader.load(res_path)
+		if res is Texture2D:
+			return res as Texture2D
+	var abs_path: String = ProjectSettings.globalize_path(res_path)
+	var fa := FileAccess.open(abs_path, FileAccess.READ)
+	if fa and fa.get_length() > 64:
+		fa.close()
+		var img := Image.load_from_file(abs_path)
+		if img and not img.is_empty():
+			if not img.has_mipmaps():
+				img.generate_mipmaps()
+			return ImageTexture.create_from_image(img)
+	return _make_fallback_cloud_noise()
+
+
+func _make_fallback_cloud_noise() -> ImageTexture:
+	var sz: int = 256
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var periods: Array[int] = [4, 8, 16, 32]
+	var amps: Array[float] = [0.50, 0.25, 0.15, 0.10]
+	var hash_cell := func(ix: int, iy: int, per: int, seed_off: int) -> float:
+		var wx: int = posmod(ix, per)
+		var wy: int = posmod(iy, per)
+		var n: int = (wx * 73856093) ^ (wy * 19349663) ^ (seed_off * 83492791)
+		n = (n ^ (n >> 13)) * 1274126177
+		return float((n ^ (n >> 16)) & 0xFFFF) / 65535.0
+	for y in range(sz):
+		var v: float = float(y) / float(sz)
+		for x in range(sz):
+			var u: float = float(x) / float(sz)
+			var val: float = 0.0
+			for oi in range(periods.size()):
+				var per: int = periods[oi]
+				var fx: float = u * float(per)
+				var fy: float = v * float(per)
+				var x0: int = int(floor(fx))
+				var y0: int = int(floor(fy))
+				var tx: float = fx - float(x0)
+				var ty: float = fy - float(y0)
+				var sx: float = tx * tx * (3.0 - 2.0 * tx)
+				var sy: float = ty * ty * (3.0 - 2.0 * ty)
+				var c00: float = hash_cell.call(x0, y0, per, oi + 1)
+				var c10: float = hash_cell.call(x0 + 1, y0, per, oi + 1)
+				var c01: float = hash_cell.call(x0, y0 + 1, per, oi + 1)
+				var c11: float = hash_cell.call(x0 + 1, y0 + 1, per, oi + 1)
+				var nx0: float = lerpf(c00, c10, sx)
+				var nx1: float = lerpf(c01, c11, sx)
+				val += lerpf(nx0, nx1, sy) * amps[oi]
+			var c: float = clampf(val, 0.0, 1.0)
+			img.set_pixel(x, y, Color(c, c, c, 1.0))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
 func _setup_clouds() -> void:
 	var cshader := load("res://shaders/clouds_layer.gdshader") as Shader
+	var cloud_noise_tex: Texture2D = _load_cloud_noise_tex()
 
 	var plane_low := PlaneMesh.new()
 	plane_low.size = Vector2(96000.0, 96000.0)
@@ -110,6 +164,7 @@ func _setup_clouds() -> void:
 
 	_cloud_low_mat = ShaderMaterial.new()
 	_cloud_low_mat.shader = cshader
+	_cloud_low_mat.set_shader_parameter("noise_tex", cloud_noise_tex)
 	_cloud_low_mat.set_shader_parameter("coverage", 0.34)
 	_cloud_low_mat.set_shader_parameter("density_scale", 0.45)
 	_cloud_low_mat.set_shader_parameter("layer_scale", 0.00014)
@@ -129,6 +184,7 @@ func _setup_clouds() -> void:
 
 	_cloud_high_mat = ShaderMaterial.new()
 	_cloud_high_mat.shader = cshader
+	_cloud_high_mat.set_shader_parameter("noise_tex", cloud_noise_tex)
 	_cloud_high_mat.set_shader_parameter("coverage", 0.30)
 	_cloud_high_mat.set_shader_parameter("density_scale", 0.30)
 	_cloud_high_mat.set_shader_parameter("layer_scale", 0.000070)
@@ -153,7 +209,7 @@ func _process(delta: float) -> void:
 		_env.tonemap_exposure = GameState.exposure
 		var dawn_mist_boost: float = clampf(1.0 - absf(GameState.time_of_day_hours - 6.25) / 1.25, 0.0, 1.0)
 		var cloud_imm: float = clampf(GameState.cloud_immersion, 0.0, 1.0)
-		_env.volumetric_fog_density = GameState.fog_density * (0.72 + dawn_mist_boost * 0.85) + cloud_imm * 0.00090
+		_env.fog_density = (0.000010 + dawn_mist_boost * 0.000008 + cloud_imm * 0.00068)
 
 
 func cycle_preset() -> void:
@@ -240,9 +296,7 @@ func apply_time_of_day(hours: float) -> void:
 	_env.ambient_light_sky_contribution = lerpf(0.74, 0.92, day_t)
 	_env.fog_light_color = _horizon_color
 	_env.fog_light_energy = 1.0
-	_env.fog_density = 0.000014 + dawn_mist_t * 0.000008
-	_env.volumetric_fog_albedo = _horizon_color.lerp(Color.WHITE, 0.35)
-	_env.volumetric_fog_anisotropy = lerpf(0.66, 0.78, golden_t)
+	_env.fog_density = 0.000010 + dawn_mist_t * 0.000008
 
 	_cloud_lit_color = _sun_color.lerp(Color(1.0, 0.98, 0.96), 0.35 * day_t).lerp(Color(0.24, 0.34, 0.54), night_t)
 	_cloud_shadow_color = Color(0.36, 0.46, 0.62).lerp(Color(0.62, 0.42, 0.44), golden_t * 0.55).lerp(Color(0.06, 0.10, 0.20), night_t)
@@ -288,23 +342,29 @@ func apply_quality(level: int) -> void:
 		return
 	match level:
 		GameState.QualityLevel.HIGH:
-			get_viewport().msaa_3d = Viewport.MSAA_4X
-			_env.volumetric_fog_enabled = true
-			_env.ssao_enabled = true
-			_env.glow_enabled = true
-			sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-			cloud_low.visible = true
-			cloud_high.visible = true
-		GameState.QualityLevel.MEDIUM:
-			get_viewport().msaa_3d = Viewport.MSAA_2X
+			get_viewport().msaa_3d = Viewport.MSAA_DISABLED
+			get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+			get_viewport().scaling_3d_scale = 1.0
 			_env.volumetric_fog_enabled = false
 			_env.ssao_enabled = false
-			_env.glow_enabled = true
+			_env.glow_enabled = false
+			sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+			cloud_low.visible = true
+			cloud_high.visible = false
+		GameState.QualityLevel.MEDIUM:
+			get_viewport().msaa_3d = Viewport.MSAA_DISABLED
+			get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+			get_viewport().scaling_3d_scale = 1.0
+			_env.volumetric_fog_enabled = false
+			_env.ssao_enabled = false
+			_env.glow_enabled = false
 			sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 			cloud_low.visible = true
 			cloud_high.visible = false
 		GameState.QualityLevel.LOW:
 			get_viewport().msaa_3d = Viewport.MSAA_DISABLED
+			get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+			get_viewport().scaling_3d_scale = 0.82
 			_env.volumetric_fog_enabled = false
 			_env.ssao_enabled = false
 			_env.glow_enabled = false

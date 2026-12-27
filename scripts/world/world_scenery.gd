@@ -60,7 +60,6 @@ func setup(terrain: TurkeyTerrain) -> void:
 	_spawn_summit_radar()
 	_spawn_escort_frigates(cr_pos)
 	_build_d400_highway_mesh(terrain, ab_pos)
-	_build_kemer_urban_streets(terrain, ab_pos)
 	_spawn_kemer_town(terrain, ab_pos)
 	_spawn_mediterranean_trees(terrain, ab_pos)
 	_spawn_d400_traffic(terrain)
@@ -109,11 +108,8 @@ func _sample_d400_pose(dist_along: float) -> Dictionary:
 	if _d400_pts.size() < 2 or _d400_total_len <= 1.0:
 		return {"pos": Vector3.ZERO, "dir": Vector3(0.0, 0.0, -1.0)}
 	var d: float = fposmod(dist_along, _d400_total_len)
-	var idx: int = 0
-	for i in range(_d400_cum_lens.size() - 1):
-		if d <= _d400_cum_lens[i + 1]:
-			idx = i
-			break
+	var b_idx: int = _d400_cum_lens.bsearch(d)
+	var idx: int = clampi(maxi(0, b_idx - 1), 0, _d400_pts.size() - 2)
 	var s0: float = _d400_cum_lens[idx]
 	var s1: float = _d400_cum_lens[idx + 1]
 	var t: float = clampf((d - s0) / maxf(s1 - s0, 0.001), 0.0, 1.0)
@@ -179,6 +175,21 @@ func _extract_node_from_kit(kit_root: Node3D, node_name: String) -> Node3D:
 	return null
 
 
+func _apply_submesh_lod(node: Node) -> void:
+	for child in node.get_children():
+		if child is MeshInstance3D:
+			var mi := child as MeshInstance3D
+			var n := mi.name
+			if n != "CarrierWake" and n != "FrigateWake" and mi.mesh != null:
+				var span: float = mi.mesh.get_aabb().get_longest_axis_size() * maxf(absf(mi.scale.x), maxf(absf(mi.scale.y), absf(mi.scale.z)))
+				if span < 4.5:
+					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					mi.visibility_range_end = 2200.0
+				elif span < 18.0:
+					mi.visibility_range_end = 6500.0
+		_apply_submesh_lod(child)
+
+
 func _spawn_glb(res_path: String, node_name: String, pos: Vector3, yaw_deg: float = 0.0) -> Node3D:
 	if not ResourceLoader.exists(res_path):
 		push_warning("WorldScenery missing GLB: %s" % res_path)
@@ -190,6 +201,7 @@ func _spawn_glb(res_path: String, node_name: String, pos: Vector3, yaw_deg: floa
 	inst.name = node_name
 	inst.position = pos
 	inst.rotation_degrees.y = yaw_deg
+	_apply_submesh_lod(inst)
 	add_child(inst)
 	return inst
 
@@ -449,76 +461,6 @@ func _build_d400_highway_mesh(terrain: TurkeyTerrain, ab_pos: Vector3) -> void:
 	mi.material_override = _d400_road_mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
-
-
-func _build_kemer_urban_streets(terrain: TurkeyTerrain, ab_pos: Vector3) -> void:
-	# Build crisp 3D urban street segments on Kemer's 165m x 130m coastal grid
-	var ang: float = deg_to_rad(18.0)
-	var ca: float = cos(ang)
-	var sa: float = sin(ang)
-	var sp_x: float = 165.0
-	var sp_z: float = 130.0
-	var x_axis := Vector3(ca, 0.0, sa)
-	var z_axis := Vector3(-sa, 0.0, ca)
-
-	var seg_xforms: Array[Transform3D] = []
-	for ix in range(-8, 9):
-		for iz in range(-9, 10):
-			var lx: float = float(ix) * sp_x
-			var lz: float = float(iz) * sp_z
-			var cx: float = kemer_pos.x + lx * ca - lz * sa
-			var cz: float = kemer_pos.z + lx * sa + lz * ca
-			if Vector2(cx - kemer_pos.x, cz - kemer_pos.z).length() > 1450.0:
-				continue
-			if Vector2(cx - marina_pos.x, cz - marina_pos.z).length() < 190.0:
-				continue
-			if absf(cx - ab_pos.x) < 350.0 and absf(cz - ab_pos.z) < 1500.0:
-				continue
-			var h: float = terrain.get_height_at(cx, cz)
-			if h < 1.8 or h > 42.0:
-				continue
-
-			# East-West street segment (aligned with x_axis)
-			var h_e: float = terrain.get_height_at(cx + x_axis.x * 65.0, cz + x_axis.z * 65.0)
-			if h_e > 1.6 and absf(h_e - h) < 8.5:
-				var p_e := Vector3(cx + x_axis.x * 42.0, maxf(h, h_e) + 0.25, cz + x_axis.z * 42.0)
-				var slope_e := Vector3(x_axis.x * 65.0, h_e - h, x_axis.z * 65.0).normalized()
-				var side_e: Vector3 = slope_e.cross(Vector3.UP).normalized()
-				var up_e: Vector3 = side_e.cross(slope_e).normalized()
-				var b_e := Basis(side_e, up_e, -slope_e).scaled(Vector3(10.5, 0.55, 86.0))
-				seg_xforms.append(Transform3D(b_e, p_e - Vector3(0.0, 0.15, 0.0)))
-
-			# North-South street segment (aligned with z_axis)
-			var h_n: float = terrain.get_height_at(cx + z_axis.x * 55.0, cz + z_axis.z * 55.0)
-			if h_n > 1.6 and absf(h_n - h) < 8.5:
-				var p_n := Vector3(cx + z_axis.x * 34.0, maxf(h, h_n) + 0.25, cz + z_axis.z * 34.0)
-				var slope_n := Vector3(z_axis.x * 55.0, h_n - h, z_axis.z * 55.0).normalized()
-				var side_n: Vector3 = slope_n.cross(Vector3.UP).normalized()
-				var up_n: Vector3 = side_n.cross(slope_n).normalized()
-				var b_n := Basis(side_n, up_n, -slope_n).scaled(Vector3(10.5, 0.55, 72.0))
-				seg_xforms.append(Transform3D(b_n, p_n - Vector3(0.0, 0.15, 0.0)))
-
-	if seg_xforms.is_empty():
-		return
-	var box := BoxMesh.new()
-	box.size = Vector3(1.0, 1.0, 1.0)
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.20, 0.205, 0.215)
-	mat.roughness = 0.85
-
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = box
-	mm.instance_count = seg_xforms.size()
-	for i in range(seg_xforms.size()):
-		mm.set_instance_transform(i, seg_xforms[i])
-
-	var mmi := MultiMeshInstance3D.new()
-	mmi.name = "KemerUrbanStreets"
-	mmi.multimesh = mm
-	mmi.material_override = mat
-	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(mmi)
 
 
 func _spawn_marina() -> void:
@@ -868,16 +810,38 @@ func _spawn_kemer_town(terrain: TurkeyTerrain, ab_pos: Vector3) -> void:
 	var apt_xforms: Array[Transform3D] = []
 	var hotel_xforms: Array[Transform3D] = []
 
-	for _attempt in range(7500):
+	# Structured 18-deg aligned coastal avenue blocks (46m x 38m cells, 14m avenues every 3 blocks)
+	var grid_ang: float = deg_to_rad(18.0)
+	var ca: float = cos(grid_ang)
+	var sa: float = sin(grid_ang)
+	var cell_x: float = 46.0
+	var cell_z: float = 38.0
+	var ave_gap: float = 14.0
+
+	var candidate_lots: Array[Vector2] = []
+	for ix in range(-28, 29):
+		for iz in range(-32, 33):
+			var lx: float = float(ix) * cell_x + floor(float(ix) / 3.0) * ave_gap
+			var lz: float = float(iz) * cell_z + floor(float(iz) / 3.0) * ave_gap
+			var cx: float = kemer_pos.x + lx * ca - lz * sa
+			var cz: float = kemer_pos.z + lx * sa + lz * ca
+			if Vector2(cx - kemer_pos.x, cz - kemer_pos.z).length() <= 2050.0:
+				candidate_lots.append(Vector2(cx, cz))
+
+	# Deterministic Fisher-Yates shuffle so districts fill evenly across Kemer avenues
+	for i in range(candidate_lots.size() - 1, 0, -1):
+		var j: int = rng.randi_range(0, i)
+		var tmp: Vector2 = candidate_lots[i]
+		candidate_lots[i] = candidate_lots[j]
+		candidate_lots[j] = tmp
+
+	for lot: Vector2 in candidate_lots:
 		if villa_xforms.size() >= 550 and apt_xforms.size() >= 180 and hotel_xforms.size() >= 75:
 			break
-		var is_kemer_cluster: bool = rng.randf() < 0.76
-		var cx: float = kemer_pos.x if is_kemer_cluster else 2350.0
-		var cz: float = kemer_pos.z if is_kemer_cluster else rng.randf_range(-1100.0, 1850.0)
-		var rad: float = rng.randf_range(65.0, 1850.0) if is_kemer_cluster else rng.randf_range(40.0, 1150.0)
-		var ang: float = rng.randf() * TAU
-		var wx: float = cx + cos(ang) * rad
-		var wz: float = cz + sin(ang) * rad
+		var jx: float = rng.randf_range(-4.0, 4.0)
+		var jz: float = rng.randf_range(-3.2, 3.2)
+		var wx: float = lot.x + jx * ca - jz * sa
+		var wz: float = lot.y + jx * sa + jz * ca
 
 		if absf(wx - ab_pos.x) < 400.0 and absf(wz - ab_pos.z) < 1620.0:
 			continue
@@ -885,7 +849,7 @@ func _spawn_kemer_town(terrain: TurkeyTerrain, ab_pos: Vector3) -> void:
 			continue
 		if Vector2(wx - marina_pos.x, wz - marina_pos.z).length() < 260.0:
 			continue
-		if Vector2(wx - mosque_pos.x, wz - mosque_pos.z).length() < 62.0:
+		if Vector2(wx - mosque_pos.x, wz - mosque_pos.z).length() < 65.0:
 			continue
 		if _dist_sq_to_d400_xz(wx, wz) < 784.0:  # 28m clearance from D400 highway centerline
 			continue
@@ -893,31 +857,35 @@ func _spawn_kemer_town(terrain: TurkeyTerrain, ab_pos: Vector3) -> void:
 		var h: float = terrain.get_height_at(wx, wz)
 		if h < 2.6 or h > 54.0:
 			continue
-		var hx: float = terrain.get_height_at(wx + 24.0, wz)
-		var hz: float = terrain.get_height_at(wx, wz + 24.0)
-		if maxf(absf(hx - h), absf(hz - h)) > 6.2:
+		var hx: float = terrain.get_height_at(wx + 20.0, wz)
+		var hz: float = terrain.get_height_at(wx, wz + 20.0)
+		if maxf(absf(hx - h), absf(hz - h)) > 5.8:
 			continue
 
-		var yaw: float = rng.randf() * TAU
+		var dist_k: float = Vector2(wx - kemer_pos.x, wz - kemer_pos.z).length()
+		var yaw: float = -grid_ang + float(rng.randi_range(0, 3)) * (PI * 0.5) + rng.randf_range(-0.05, 0.05)
 		var roll_pick: float = rng.randf()
-		if hotel_xforms.size() < 75 and roll_pick < 0.11:
-			var h_sc := Vector3(rng.randf_range(0.85, 1.32), rng.randf_range(0.88, 1.42), rng.randf_range(0.85, 1.32))
+		var hotel_prob: float = 0.22 if (h < 18.0 and dist_k < 1350.0) else 0.06
+		var apt_prob: float = 0.48 if dist_k < 1250.0 else 0.22
+
+		if hotel_xforms.size() < 75 and roll_pick < hotel_prob:
+			var h_sc := Vector3(rng.randf_range(0.84, 1.24), rng.randf_range(0.88, 1.38), rng.randf_range(0.84, 1.24))
 			var h_min: float = _ground_y_min(terrain, wx, wz, 13.0)
-			if h_min < 1.8:
+			if h_min < 2.0 or (h - h_min) > 5.2:
 				continue
-			hotel_xforms.append(Transform3D(Basis(Vector3.UP, yaw).scaled(h_sc), Vector3(wx, h_min - 0.85 + hotel_base_y * h_sc.y, wz)))
-		elif apt_xforms.size() < 180 and roll_pick < 0.34:
-			var a_sc := Vector3(rng.randf_range(0.85, 1.25), rng.randf_range(0.85, 1.35), rng.randf_range(0.85, 1.25))
+			hotel_xforms.append(Transform3D(Basis(Vector3.UP, yaw).scaled(h_sc), Vector3(wx, h_min - 1.1 + hotel_base_y * h_sc.y, wz) - kemer_pos))
+		elif apt_xforms.size() < 180 and roll_pick < (hotel_prob + apt_prob):
+			var a_sc := Vector3(rng.randf_range(0.85, 1.20), rng.randf_range(0.86, 1.32), rng.randf_range(0.85, 1.20))
 			var a_min: float = _ground_y_min(terrain, wx, wz, 8.5)
-			if a_min < 1.8:
+			if a_min < 2.0 or (h - a_min) > 4.6:
 				continue
-			apt_xforms.append(Transform3D(Basis(Vector3.UP, yaw).scaled(a_sc), Vector3(wx, a_min - 0.75 + apt_base_y * a_sc.y, wz)))
+			apt_xforms.append(Transform3D(Basis(Vector3.UP, yaw).scaled(a_sc), Vector3(wx, a_min - 1.1 + apt_base_y * a_sc.y, wz) - kemer_pos))
 		elif villa_xforms.size() < 550:
-			var v_sc: float = rng.randf_range(0.85, 1.32)
+			var v_sc: float = rng.randf_range(0.86, 1.26)
 			var v_min: float = _ground_y_min(terrain, wx, wz, 6.5)
-			if v_min < 1.8:
+			if v_min < 2.0 or (h - v_min) > 4.2:
 				continue
-			villa_xforms.append(Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3.ONE * v_sc), Vector3(wx, v_min - 0.70 + villa_base_y * v_sc, wz)))
+			villa_xforms.append(Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3.ONE * v_sc), Vector3(wx, v_min - 1.1 + villa_base_y * v_sc, wz) - kemer_pos))
 
 	var fallback_mat := StandardMaterial3D.new()
 	fallback_mat.vertex_color_use_as_albedo = true
@@ -942,10 +910,14 @@ func _spawn_kemer_town(terrain: TurkeyTerrain, ab_pos: Vector3) -> void:
 			mm_v.set_instance_color(i, stucco_tints[i % stucco_tints.size()])
 		var mmi_v := MultiMeshInstance3D.new()
 		mmi_v.name = "KemerVillas"
+		mmi_v.position = kemer_pos
 		mmi_v.multimesh = mm_v
 		if not villa_from_glb:
 			mmi_v.material_override = fallback_mat
 		mmi_v.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi_v.visibility_range_end = 9500.0
+		mmi_v.visibility_range_end_margin = 900.0
+		mmi_v.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 		add_child(mmi_v)
 
 	if not apt_xforms.is_empty():
@@ -959,10 +931,14 @@ func _spawn_kemer_town(terrain: TurkeyTerrain, ab_pos: Vector3) -> void:
 			mm_a.set_instance_color(i, stucco_tints[(i + 2) % stucco_tints.size()])
 		var mmi_a := MultiMeshInstance3D.new()
 		mmi_a.name = "KemerApartments"
+		mmi_a.position = kemer_pos
 		mmi_a.multimesh = mm_a
 		if not apt_from_glb:
 			mmi_a.material_override = fallback_mat
 		mmi_a.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi_a.visibility_range_end = 10500.0
+		mmi_a.visibility_range_end_margin = 900.0
+		mmi_a.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 		add_child(mmi_a)
 
 	if not hotel_xforms.is_empty():
@@ -974,8 +950,12 @@ func _spawn_kemer_town(terrain: TurkeyTerrain, ab_pos: Vector3) -> void:
 			mm_h.set_instance_transform(i, hotel_xforms[i])
 		var mmi_h := MultiMeshInstance3D.new()
 		mmi_h.name = "KemerHotels"
+		mmi_h.position = kemer_pos
 		mmi_h.multimesh = mm_h
 		mmi_h.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi_h.visibility_range_end = 13000.0
+		mmi_h.visibility_range_end_margin = 900.0
+		mmi_h.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 		add_child(mmi_h)
 
 
@@ -1066,84 +1046,96 @@ func _spawn_mediterranean_trees(terrain: TurkeyTerrain, ab_pos: Vector3) -> void
 
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 4421
-	var pine_xforms: Array[Transform3D] = []
-	var cypress_xforms: Array[Transform3D] = []
 
-	for _attempt in range(32000):
-		if pine_xforms.size() >= 5600 and cypress_xforms.size() >= 1900:
-			break
-		var wx: float
-		var wz: float
-		if pine_xforms.size() + cypress_xforms.size() < 2200:
-			var krad: float = rng.randf_range(240.0, 3400.0)
+	# 2,400 total trees clustered heavily around Kemer coastal parks/hills + Viaduct + Sariyar approach
+	var tree_zones: Array[Dictionary] = [
+		{"suffix": "",         "center": Vector2(kemer_pos.x - 180.0, kemer_pos.z), "rad_min": 90.0, "rad_max": 2400.0, "pines_max": 760, "cypress_max": 360},
+		{"suffix": "_Viaduct", "center": Vector2(viaduct_pos.x - 500.0, viaduct_pos.z), "rad_min": 180.0, "rad_max": 3200.0, "pines_max": 520, "cypress_max": 180},
+		{"suffix": "_Sariyar", "center": Vector2(ab_pos.x - 450.0, ab_pos.z - 600.0), "rad_min": 380.0, "rad_max": 3600.0, "pines_max": 440, "cypress_max": 140},
+	]
+
+	var add_tree_mmi := func(node_name: String, tree_mesh: Mesh, from_glb: bool, xforms: Array[Transform3D]) -> void:
+		if xforms.is_empty():
+			return
+		var centroid := Vector3.ZERO
+		for xf: Transform3D in xforms:
+			centroid += xf.origin
+		centroid /= float(xforms.size())
+
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = tree_mesh
+		mm.instance_count = xforms.size()
+		for i in range(xforms.size()):
+			var rel_xf: Transform3D = xforms[i]
+			rel_xf.origin -= centroid
+			mm.set_instance_transform(i, rel_xf)
+
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = node_name
+		mmi.position = centroid
+		mmi.multimesh = mm
+		if not from_glb:
+			mmi.material_override = fallback_mat
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi.visibility_range_end = 4200.0
+		mmi.visibility_range_end_margin = 550.0
+		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+		add_child(mmi)
+
+	for zone: Dictionary in tree_zones:
+		var z_center: Vector2 = zone["center"] as Vector2
+		var r_min: float = float(zone["rad_min"])
+		var r_max: float = float(zone["rad_max"])
+		var p_cap: int = int(zone["pines_max"])
+		var c_cap: int = int(zone["cypress_max"])
+		var suffix: String = str(zone["suffix"])
+
+		var pine_xforms: Array[Transform3D] = []
+		var cypress_xforms: Array[Transform3D] = []
+
+		for _attempt in range(7500):
+			if pine_xforms.size() >= p_cap and cypress_xforms.size() >= c_cap:
+				break
 			var kang: float = rng.randf() * TAU
-			wx = kemer_pos.x + cos(kang) * krad
-			wz = kemer_pos.z + sin(kang) * krad
-		else:
-			wx = rng.randf_range(-11500.0, 4800.0)
-			wz = rng.randf_range(-13800.0, 13800.0)
+			var krad: float = lerpf(r_min, r_max, sqrt(rng.randf()))
+			var wx: float = z_center.x + cos(kang) * krad
+			var wz: float = z_center.y + sin(kang) * krad
 
-		if absf(wx - ab_pos.x) < 360.0 and absf(wz - ab_pos.z) < 1550.0:
-			continue
-		if absf(wx - viaduct_pos.x) < 320.0 and absf(wz - viaduct_pos.z) < 85.0:
-			continue
-		if Vector2(wx - marina_pos.x, wz - marina_pos.z).length() < 220.0:
-			continue
-		if Vector2(wx - summit_pos.x, wz - summit_pos.z).length() < 120.0:
-			continue
-		if _dist_sq_to_d400_xz(wx, wz) < 484.0:  # 22m clearance from D400 highway
-			continue
+			if absf(wx - ab_pos.x) < 360.0 and absf(wz - ab_pos.z) < 1550.0:
+				continue
+			if absf(wx - viaduct_pos.x) < 320.0 and absf(wz - viaduct_pos.z) < 85.0:
+				continue
+			if Vector2(wx - marina_pos.x, wz - marina_pos.z).length() < 220.0:
+				continue
+			if Vector2(wx - summit_pos.x, wz - summit_pos.z).length() < 120.0:
+				continue
+			if _dist_sq_to_d400_xz(wx, wz) < 484.0:  # 22m clearance from D400 highway
+				continue
 
-		var h: float = terrain.get_height_at(wx, wz)
-		if h < 5.5 or h > 1140.0:
-			continue
-		var hx: float = terrain.get_height_at(wx + 22.0, wz)
-		var hz: float = terrain.get_height_at(wx, wz + 22.0)
-		if maxf(absf(hx - h), absf(hz - h)) > 15.5:
-			continue
+			var h: float = terrain.get_height_at(wx, wz)
+			if h < 2.8 or h > 1140.0:
+				continue
+			var hx: float = terrain.get_height_at(wx + 22.0, wz)
+			var hz: float = terrain.get_height_at(wx, wz + 22.0)
+			if maxf(absf(hx - h), absf(hz - h)) > 15.5:
+				continue
 
-		var yaw: float = rng.randf() * TAU
-		var s_xz: float = rng.randf_range(0.76, 1.44)
-		var s_y: float = rng.randf_range(0.82, 1.54)
-		var h_min: float = _ground_y_min(terrain, wx, wz, 2.5)
-		if h_min < 2.0:
-			continue
+			var yaw: float = rng.randf() * TAU
+			var s_xz: float = rng.randf_range(0.76, 1.44)
+			var s_y: float = rng.randf_range(0.82, 1.54)
+			var h_min: float = _ground_y_min(terrain, wx, wz, 2.5)
+			if h_min < 2.0:
+				continue
 
-		var prefer_cypress: bool = (h < 180.0 and rng.randf() < 0.36) or (cypress_xforms.size() < 1900 and rng.randf() < 0.24)
-		if prefer_cypress and cypress_xforms.size() < 1900:
-			cypress_xforms.append(Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(s_xz, s_y, s_xz)), Vector3(wx, h_min - 0.85 + cypress_base_y * s_y, wz)))
-		elif pine_xforms.size() < 5600:
-			pine_xforms.append(Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(s_xz, s_y, s_xz)), Vector3(wx, h_min - 0.85 + pine_base_y * s_y, wz)))
+			var prefer_cypress: bool = (h < 180.0 and rng.randf() < 0.36) or (cypress_xforms.size() < c_cap and rng.randf() < 0.27)
+			if prefer_cypress and cypress_xforms.size() < c_cap:
+				cypress_xforms.append(Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(s_xz, s_y, s_xz)), Vector3(wx, h_min - 0.85 + cypress_base_y * s_y, wz)))
+			elif pine_xforms.size() < p_cap:
+				pine_xforms.append(Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(s_xz, s_y, s_xz)), Vector3(wx, h_min - 0.85 + pine_base_y * s_y, wz)))
 
-	if not pine_xforms.is_empty():
-		var mm_p := MultiMesh.new()
-		mm_p.transform_format = MultiMesh.TRANSFORM_3D
-		mm_p.mesh = pine_mesh
-		mm_p.instance_count = pine_xforms.size()
-		for i in range(pine_xforms.size()):
-			mm_p.set_instance_transform(i, pine_xforms[i])
-		var mmi_p := MultiMeshInstance3D.new()
-		mmi_p.name = "MediterraneanPines"
-		mmi_p.multimesh = mm_p
-		if not pine_from_glb:
-			mmi_p.material_override = fallback_mat
-		mmi_p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		add_child(mmi_p)
-
-	if not cypress_xforms.is_empty():
-		var mm_c := MultiMesh.new()
-		mm_c.transform_format = MultiMesh.TRANSFORM_3D
-		mm_c.mesh = cypress_mesh
-		mm_c.instance_count = cypress_xforms.size()
-		for i in range(cypress_xforms.size()):
-			mm_c.set_instance_transform(i, cypress_xforms[i])
-		var mmi_c := MultiMeshInstance3D.new()
-		mmi_c.name = "MediterraneanCypresses"
-		mmi_c.multimesh = mm_c
-		if not cypress_from_glb:
-			mmi_c.material_override = fallback_mat
-		mmi_c.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		add_child(mmi_c)
+		add_tree_mmi.call("MediterraneanPines" + suffix, pine_mesh, pine_from_glb, pine_xforms)
+		add_tree_mmi.call("MediterraneanCypresses" + suffix, cypress_mesh, cypress_from_glb, cypress_xforms)
 
 
 func update_horizon_color(hc: Color) -> void:
@@ -1172,8 +1164,13 @@ func _update_lights(hours: float) -> void:
 
 
 func _process(delta: float) -> void:
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	var cam_pos: Vector3 = cam.global_position if cam else Vector3.ZERO
+	var anim_viaduct: bool = (cam == null) or cam_pos.distance_to(viaduct_pos) <= 4500.0
+	var anim_d400: bool = (cam == null) or cam_pos.distance_to(kemer_pos) <= 6500.0
+
 	# Animate Viaduct Highway Traffic
-	if _cars_mm and _cars_mm.multimesh:
+	if anim_viaduct and _cars_mm and _cars_mm.multimesh:
 		var mm: MultiMesh = _cars_mm.multimesh
 		for i in range(_cars_data.size()):
 			var d: Dictionary = _cars_data[i]
@@ -1186,7 +1183,7 @@ func _process(delta: float) -> void:
 			mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(nx, 74.2, float(d["z"]))))
 
 	# Animate D400 Coastal Highway Traffic
-	if _d400_cars_mm and _d400_cars_mm.multimesh and _terrain_ref and _d400_total_len > 1.0:
+	if anim_d400 and _d400_cars_mm and _d400_cars_mm.multimesh and _terrain_ref and _d400_total_len > 1.0:
 		var dmm: MultiMesh = _d400_cars_mm.multimesh
 		for i in range(_d400_cars_data.size()):
 			var d: Dictionary = _d400_cars_data[i]

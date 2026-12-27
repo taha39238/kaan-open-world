@@ -1,8 +1,8 @@
 class_name CloudField
 extends Node3D
 
-const CLOUD_CLUSTERS: int = 48
-const PUFFS_PER_CLUSTER: int = 19
+const CLOUD_CLUSTERS: int = 38
+const PUFFS_PER_CLUSTER: int = 10
 const TOTAL_PUFFS: int = CLOUD_CLUSTERS * PUFFS_PER_CLUSTER
 
 var _mm_inst: MultiMeshInstance3D = null
@@ -36,6 +36,64 @@ func _find_atmosphere() -> AtmosphereController:
 	return null
 
 
+func _load_puff_atlas_tex() -> Texture2D:
+	var res_path := "res://assets/textures/cloud_puff_atlas.png"
+	if ResourceLoader.exists(res_path):
+		var res: Variant = ResourceLoader.load(res_path)
+		if res is Texture2D:
+			return res as Texture2D
+	var abs_path: String = ProjectSettings.globalize_path(res_path)
+	var fa := FileAccess.open(abs_path, FileAccess.READ)
+	if fa and fa.get_length() > 64:
+		fa.close()
+		var img := Image.load_from_file(abs_path)
+		if img and not img.is_empty():
+			if not img.has_mipmaps():
+				img.generate_mipmaps()
+			return ImageTexture.create_from_image(img)
+	return _make_fallback_puff_atlas()
+
+
+func _make_fallback_puff_atlas() -> ImageTexture:
+	var sz: int = 256
+	var half: int = 128
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 48021
+	for qy in range(2):
+		for qx in range(2):
+			var lobes: Array[Array] = []
+			for _l in range(7):
+				lobes.append([
+					rng.randf_range(-0.42, 0.42),
+					rng.randf_range(-0.34, 0.36),
+					rng.randf_range(0.28, 0.50),
+					rng.randf_range(0.75, 1.0),
+				])
+			lobes.append([0.0, 0.02, 0.58, 1.0])
+			for ly in range(half):
+				var py: float = (float(ly) / float(half - 1)) * 2.0 - 1.0
+				for lx in range(half):
+					var px: float = (float(lx) / float(half - 1)) * 2.0 - 1.0
+					var r: float = sqrt(px * px + py * py)
+					var env: float = clampf(1.0 - smoothstep(0.50, 0.94, r), 0.0, 1.0)
+					var d_max: float = 0.0
+					for lb: Array in lobes:
+						var dx: float = (px - float(lb[0])) / float(lb[2])
+						var dy: float = (py - float(lb[1])) / float(lb[2])
+						var d2: float = dx * dx + dy * dy
+						var v: float = exp(-d2 * 1.9) * float(lb[3])
+						if v > d_max:
+							d_max = v
+					var billow: float = clampf(d_max * env, 0.0, 1.0)
+					var nx: float = clampf(0.5 + px * 0.42, 0.0, 1.0)
+					var dome_shade: float = clampf(0.5 - py * 0.42 + billow * 0.12, 0.0, 1.0)
+					var edge_a: float = clampf(smoothstep(0.03, 0.34, billow), 0.0, 1.0)
+					img.set_pixel(qx * half + lx, qy * half + ly, Color(billow, nx, dome_shade, edge_a))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
 func _build_clouds() -> void:
 	var qm := QuadMesh.new()
 	qm.size = Vector2(1.0, 1.0)
@@ -43,6 +101,7 @@ func _build_clouds() -> void:
 	var sh := load("res://shaders/volumetric_cloud_puff.gdshader") as Shader
 	_mat = ShaderMaterial.new()
 	_mat.shader = sh
+	_mat.set_shader_parameter("puff_atlas", _load_puff_atlas_tex())
 	_mat.set_shader_parameter("sun_dir", Vector3(0.4, 0.5, 0.6).normalized())
 	_mat.set_shader_parameter("cloud_lit_color", Color(1.0, 0.97, 0.92))
 	_mat.set_shader_parameter("cloud_shadow_color", Color(0.36, 0.46, 0.62))
@@ -77,34 +136,34 @@ func _build_clouds() -> void:
 		})
 
 		for pi in range(PUFFS_PER_CLUSTER):
-			# 10 overlapping base puffs forming a flat sheared condensation deck
-			# 6 mid convective tower puffs, 3 sunlit cauliflower crown domes
+			# 5 overlapping base puffs forming a flat sheared condensation deck
+			# 3 mid convective tower puffs, 2 sunlit cauliflower crown domes
 			var tier_t: float
 			var along: float
 			var across: float
 			var off_y: float
 			var w: float
 			var h: float
-			if pi < 10:
+			if pi < 5:
 				tier_t = rng.randf_range(0.08, 0.28)
 				along = rng.randf_range(-bank_span * 0.48, bank_span * 0.48)
 				across = rng.randf_range(-bank_span * 0.30, bank_span * 0.30)
 				off_y = rng.randf_range(-35.0, 75.0)
-				w = bank_span * rng.randf_range(0.46, 0.68)
+				w = bank_span * rng.randf_range(0.50, 0.72)
 				h = w * rng.randf_range(0.36, 0.48)
-			elif pi < 16:
+			elif pi < 8:
 				tier_t = rng.randf_range(0.52, 0.72)
 				along = rng.randf_range(-bank_span * 0.30, bank_span * 0.30)
 				across = rng.randf_range(-bank_span * 0.20, bank_span * 0.20)
 				off_y = rng.randf_range(135.0, 340.0)
-				w = bank_span * rng.randf_range(0.38, 0.56)
+				w = bank_span * rng.randf_range(0.40, 0.58)
 				h = w * rng.randf_range(0.50, 0.68)
 			else:
 				tier_t = rng.randf_range(0.88, 1.0)
 				along = rng.randf_range(-bank_span * 0.16, bank_span * 0.16)
 				across = rng.randf_range(-bank_span * 0.12, bank_span * 0.12)
 				off_y = rng.randf_range(330.0, 560.0)
-				w = bank_span * rng.randf_range(0.30, 0.44)
+				w = bank_span * rng.randf_range(0.32, 0.46)
 				h = w * rng.randf_range(0.58, 0.76)
 
 			var off_xz: Vector2 = bank_dir * along + bank_perp * across
@@ -114,10 +173,12 @@ func _build_clouds() -> void:
 
 			var tint_v: float = lerpf(0.88, 1.0, tier_t)
 			var alpha_v: float = rng.randf_range(0.70, 0.88)
+			var quad_idx: int = (pi + _c) % 4
+			var mir_tilt: float = (1.0 if ((pi + _c) % 2 == 0) else -1.0) * rng.randf_range(0.04, 0.22)
 			mm.set_instance_color(idx, Color(tint_v, tint_v, tint_v, alpha_v))
 			mm.set_instance_custom_data(idx, Color(
-				rng.randf_range(0.1, 16.0),
-				rng.randf_range(0.1, 16.0),
+				float(quad_idx),
+				mir_tilt,
 				tier_t,
 				rng.randf_range(0.80, 0.98)
 			))

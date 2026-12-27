@@ -1,7 +1,7 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_disabled, specular_schlick_ggx;
 
-uniform sampler2D splat_tex : filter_linear_mipmap, repeat_disable;
+uniform sampler2D splat_tex : filter_linear_mipmap_anisotropic, repeat_disable;
 uniform float world_size = 32000.0;
 uniform vec3 sun_dir = vec3(0.4, 0.5, 0.6);
 uniform vec3 sun_color : source_color = vec3(1.0, 0.95, 0.86);
@@ -38,7 +38,7 @@ vec3 noise2_grad(vec2 p) {
 
 void eval_ocean_waves(vec2 p, float t, float cam_dist, out float out_h, out vec2 out_grad) {
 	float fade_med = 1.0 - smoothstep(1400.0, 9500.0, cam_dist);
-	float fade_cap = 1.0 - smoothstep(220.0, 1200.0, cam_dist);
+	float fade_cap = 1.0 - smoothstep(180.0, 850.0, cam_dist);
 
 	mat2 r1 = mat2(vec2(0.80, -0.60), vec2(0.60, 0.80));
 	mat2 r2 = mat2(vec2(0.54, 0.84), vec2(-0.84, 0.54));
@@ -64,8 +64,8 @@ void eval_ocean_waves(vec2 p, float t, float cam_dist, out float out_h, out vec2
 		out_grad += g3 * (0.14 * fade_med);
 	}
 
-	// Anisotropic high-frequency capillary ripples near camera (< 1,200m)
-	if (fade_cap > 0.005) {
+	// Anisotropic high-frequency capillary ripples near camera (< 850m)
+	if (cam_dist < 850.0 && fade_cap > 0.005) {
 		float s4 = 0.52;
 		vec2 p4 = vec2(p.x * 1.3, p.y * 0.85);
 		vec3 n4 = noise2_grad(p4 * s4 + vec2(-t * 0.95, t * 0.72));
@@ -95,7 +95,7 @@ void fragment() {
 	eval_ocean_waves(p, t, cam_dist, h0, grad);
 
 	float normal_fade = 1.0 - smoothstep(2200.0, 22000.0, cam_dist);
-	float slope_gain = mix(7.2, 2.6, smoothstep(800.0, 12000.0, cam_dist)) * normal_fade;
+	float slope_gain = mix(3.3, 1.5, smoothstep(800.0, 12000.0, cam_dist)) * normal_fade;
 	vec3 wave_n = normalize(vec3(-grad.x * slope_gain, 1.0, -grad.y * slope_gain));
 
 	NORMAL = normalize((VIEW_MATRIX * vec4(wave_n, 0.0)).xyz);
@@ -107,10 +107,10 @@ void fragment() {
 	float in_bounds = smoothstep(0.0, 0.08, min(edge_x, edge_y));
 	float water_depth = mix(1.0, texture(splat_tex, clamp(terrain_uv, 0.0, 1.0)).a, in_bounds);
 
-	// Antalya turquoise coastal shallows -> rich sapphire Mediterranean offshore
-	vec3 shallow_col = vec3(0.03, 0.44, 0.50);
-	vec3 mid_col = vec3(0.015, 0.175, 0.32);
-	vec3 deep_col = vec3(0.010, 0.090, 0.22);
+	// Antalya turquoise coastal shallows -> rich sapphire Mediterranean absorption
+	vec3 shallow_col = vec3(0.02, 0.36, 0.44);
+	vec3 mid_col = vec3(0.010, 0.130, 0.26);
+	vec3 deep_col = vec3(0.006, 0.055, 0.15);
 	vec3 water_col = mix(shallow_col, mid_col, smoothstep(0.0, 0.26, water_depth));
 	water_col = mix(water_col, deep_col, smoothstep(0.20, 0.82, water_depth));
 
@@ -123,10 +123,10 @@ void fragment() {
 	float whitecap = smoothstep(0.72, 0.90, h0) * 0.22 * whitecap_fade;
 	water_col = mix(water_col, vec3(0.88, 0.94, 0.98), clamp(foam + whitecap, 0.0, 0.80));
 
-	// Warm Dusk / Azure Fresnel Sky Reflection (never black at sunset!)
+	// Physical Schlick Fresnel Sky Reflection (never black at sunset!)
 	vec3 s_dir = normalize(sun_dir);
 	vec3 view_dir = normalize(CAMERA_POSITION_WORLD - v_world_pos);
-	float fresnel = pow(1.0 - clamp(dot(wave_n, view_dir), 0.0, 1.0), 4.0);
+	float fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(wave_n, view_dir), 0.0, 1.0), 5.0);
 	float sun_up = clamp(s_dir.y * 2.8 + 0.14, 0.05, 1.0);
 	float golden_warm = clamp(1.0 - s_dir.y * 2.4, 0.0, 1.0) * smoothstep(-0.06, 0.10, s_dir.y);
 	vec3 sky_refl = mix(horizon_color * 0.82, horizon_color * 1.10, fresnel);

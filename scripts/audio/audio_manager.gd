@@ -2,6 +2,7 @@ extends Node
 
 const SFX_PATH := "res://assets/audio/sfx/"
 const RADIO_PATH := "res://assets/audio/radio/"
+const SFX_POOL_SIZE: int = 12
 
 var _sfx_streams: Dictionary = {}
 var _radio_streams: Dictionary = {}
@@ -17,7 +18,10 @@ var _p_ab: AudioStreamPlayer = null
 var _p_wind: AudioStreamPlayer = null
 var _p_gbreath: AudioStreamPlayer = null
 var _p_ocean: AudioStreamPlayer = null
+var _p_cannon: AudioStreamPlayer = null
 var _p_radio: AudioStreamPlayer = null
+var _sfx_pool: Array[AudioStreamPlayer] = []
+var _pool_cursor: int = 0
 var _warn_cooldown: float = 0.0
 var _ab_announced: bool = false
 var _mach_announced: bool = false
@@ -45,7 +49,7 @@ func _setup_audio_buses() -> void:
 
 
 func _load_streams() -> void:
-	var loop_names := ["jet_idle", "jet_mil", "afterburner_roar", "wind_rush", "g_breath", "ocean_ambience"]
+	var loop_names := ["jet_idle", "jet_mil", "afterburner_roar", "wind_rush", "g_breath", "ocean_ambience", "cannon_loop"]
 	var sfx_dir := DirAccess.open(SFX_PATH)
 	if sfx_dir:
 		sfx_dir.list_dir_begin()
@@ -92,6 +96,13 @@ func _setup_loop_players() -> void:
 	_p_wind = _make_loop_player("wind_rush", "Exterior")
 	_p_ocean = _make_loop_player("ocean_ambience", "Exterior")
 	_p_gbreath = _make_loop_player("g_breath", "Cockpit")
+	_p_cannon = _make_loop_player("cannon_loop", "Exterior")
+
+	for _i in range(SFX_POOL_SIZE):
+		var sp := AudioStreamPlayer.new()
+		sp.bus = "Exterior"
+		add_child(sp)
+		_sfx_pool.append(sp)
 
 	_p_radio = AudioStreamPlayer.new()
 	_p_radio.bus = "Radio"
@@ -101,6 +112,10 @@ func _setup_loop_players() -> void:
 
 func _process(delta: float) -> void:
 	_warn_cooldown = maxf(0.0, _warn_cooldown - delta)
+	if GameState.is_paused or GameState.is_photo_mode:
+		for p in [_p_idle, _p_mil, _p_ab, _p_wind, _p_gbreath, _p_ocean, _p_cannon]:
+			if p:
+				p.volume_db = -80.0
 
 
 func update_aircraft_audio(
@@ -111,7 +126,7 @@ func update_aircraft_audio(
 	_aoa_deg: float,
 	canopy_closed: bool,
 	is_interior_cam: bool,
-	g_load: float,
+	_g_load: float,
 	agl_m: float
 ) -> void:
 	# Canopy physical acoustic muffle when inside cockpit with canopy closed
@@ -119,7 +134,7 @@ func update_aircraft_audio(
 	set_canopy_muffle(lerpf(_canopy_muffle_ratio, target_muffle, 0.14))
 
 	if GameState.is_paused or GameState.is_photo_mode:
-		for p in [_p_idle, _p_mil, _p_ab, _p_wind, _p_gbreath, _p_ocean]:
+		for p in [_p_idle, _p_mil, _p_ab, _p_wind, _p_gbreath, _p_ocean, _p_cannon]:
 			if p:
 				p.volume_db = -80.0
 		return
@@ -142,8 +157,7 @@ func update_aircraft_audio(
 		var sea_lin := clampf(1.0 - agl_m / 110.0, 0.0, 0.30)
 		_p_ocean.volume_db = linear_to_db(maxf(0.0001, sea_lin))
 	if _p_gbreath:
-		var g_lin := clampf((g_load - 4.8) / 4.2, 0.0, 0.52)
-		_p_gbreath.volume_db = linear_to_db(maxf(0.0001, g_lin))
+		_p_gbreath.volume_db = -80.0
 
 	# One-shot tactical audio cues
 	if ab_pct > 0.4 and not _ab_announced:
@@ -166,17 +180,35 @@ func set_canopy_muffle(closed_ratio: float) -> void:
 	AudioServer.set_bus_volume_db(_ext_bus_idx, lerpf(0.0, -7.2, _canopy_muffle_ratio))
 
 
-func play_sfx(id: String, bus: String = "Exterior", volume_db: float = 0.0, pitch: float = 1.0) -> void:
-	if not _sfx_streams.has(id):
+func set_cannon_firing(active: bool) -> void:
+	if _p_cannon == null:
 		return
-	var p := AudioStreamPlayer.new()
-	p.stream = _sfx_streams[id]
-	p.bus = bus
-	p.volume_db = volume_db
-	p.pitch_scale = pitch
-	add_child(p)
-	p.finished.connect(p.queue_free)
-	p.play()
+	if GameState.is_paused or GameState.is_photo_mode or not active:
+		_p_cannon.volume_db = -80.0
+	else:
+		if _p_cannon.stream and not _p_cannon.playing:
+			_p_cannon.play()
+		_p_cannon.volume_db = -5.5
+		_p_cannon.pitch_scale = randf_range(0.97, 1.03)
+
+
+func play_sfx(id: String, bus: String = "Exterior", volume_db: float = 0.0, pitch: float = 1.0) -> void:
+	if not _sfx_streams.has(id) or _sfx_pool.is_empty():
+		return
+	var target: AudioStreamPlayer = null
+	for p in _sfx_pool:
+		if not p.playing:
+			target = p
+			break
+	if target == null:
+		target = _sfx_pool[_pool_cursor % SFX_POOL_SIZE]
+		_pool_cursor = (_pool_cursor + 1) % SFX_POOL_SIZE
+	target.stop()
+	target.stream = _sfx_streams[id]
+	target.bus = bus
+	target.volume_db = volume_db
+	target.pitch_scale = pitch
+	target.play()
 
 
 func play_delayed_explosion(world_pos: Vector3, listener_pos: Vector3, intensity: float = 1.0) -> void:

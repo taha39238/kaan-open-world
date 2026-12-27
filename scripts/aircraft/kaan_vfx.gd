@@ -456,8 +456,8 @@ func _process(delta: float) -> void:
 	_ab_outer_l.visible = show_plume and ab_t > 0.05
 	_ab_outer_r.visible = show_plume and ab_t > 0.05
 
-	var core_len: float = lerpf(0.28, 1.15, ab_t)
-	var outer_len: float = lerpf(0.38, 1.24, ab_t)
+	var core_len: float = lerpf(0.22, 1.05, ab_t)
+	var outer_len: float = lerpf(0.32, 1.18, ab_t)
 	_ab_core_l.scale = Vector3(1.0, 1.0, core_len)
 	_ab_core_r.scale = Vector3(1.0, 1.0, core_len)
 	_ab_outer_l.scale = Vector3(1.0, 1.0, outer_len)
@@ -470,19 +470,22 @@ func _process(delta: float) -> void:
 			m.set_shader_parameter("mil_intensity", mil_t)
 
 	var liner_col: Color = Color(0.85, 0.22, 0.04).lerp(Color(1.0, 0.65, 0.24), ab_t)
-	var liner_en: float = (mil_t * 1.1 + ab_t * 4.8) if aircraft.engine_on else 0.0
+	var liner_en: float = (mil_t * 0.9 + ab_t * 3.8) if aircraft.engine_on else 0.0
 	var nozzle_mats: Array[StandardMaterial3D] = [_nozzle_glow_mat_l, _nozzle_glow_mat_r]
 	for nm in nozzle_mats:
 		if nm:
 			nm.emission = liner_col
 			nm.emission_energy_multiplier = liner_en
 
-	# Capped at <= 7.0 so wings and vertical tails remain metallic slate grey
-	_ab_light.light_energy = clampf(ab_t * 6.2 + mil_t * 0.8, 0.0, 7.0)
-	_haze_l.visible = show_plume
-	_haze_r.visible = show_plume
-	if _haze_mat:
-		_haze_mat.set_shader_parameter("heat_strength", 0.004 + ab_t * 0.011)
+	# Capped at <= 6.0 so wings and vertical tails remain metallic slate grey; heat haze gated < 45m
+	_ab_light.light_energy = clampf(ab_t * 5.2 + mil_t * 0.6, 0.0, 6.0)
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	var cam_dist: float = cam.global_position.distance_to(aircraft.global_position) if cam else 9999.0
+	var show_haze: bool = show_plume and ab_t > 0.08 and cam_dist < 45.0
+	_haze_l.visible = show_haze
+	_haze_r.visible = show_haze
+	if show_haze and _haze_mat:
+		_haze_mat.set_shader_parameter("heat_strength", 0.004 + ab_t * 0.010)
 
 	var mach: float = aircraft.mach
 	var cone_a: float = clampf(1.0 - absf(mach - 0.995) / 0.045, 0.0, 1.0) * 0.28

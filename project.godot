@@ -9,6 +9,7 @@ config_version=5
 config/name="KAAN Open World"
 config/description="TUSAŞ KAAN Açık Dünya Uçuş Simülatörü"
 run/main_scene="res://scenes/world/world.tscn"
+run/max_fps=144
 config/features=PackedStringArray("4.8", "Forward Plus")
 
 [autoload]
@@ -20,11 +21,17 @@ AudioManager="*res://scripts/audio/audio_manager.gd"
 
 window/size/viewport_width=1920
 window/size/viewport_height=1080
+window/size/mode=3
+window/dpi/allow_hidpi=true
+window/vsync/vsync_mode=0
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 
 [rendering]
 
-anti_aliasing/quality/msaa_3d=2
-lights_and_shadows/directional_shadow/size=4096
-environment/glow/use_bicubic_upscale=true
+anti_aliasing/quality/msaa_3d=0
+anti_aliasing/quality/screen_space_aa=1
+textures/default_filters/anisotropic_filtering_level=2
+lights_and_shadows/directional_shadow/size=2048
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=1
+environment/glow/use_bicubic_upscale=false

@@ -502,9 +502,16 @@ def _add_uv_box(bm: bmesh.types.BMesh, uv_layer, cx, cy, z0, sx, sy, sz, mat_idx
             lp[uv_layer].uv = (min(u1, max(u0, uu)), min(v1, max(v0, vv)))
 
 
-def _add_uv_pitched_roof(bm: bmesh.types.BMesh, uv_layer, cx, cy, z_eave, sx, sy, ridge_h, mat_roof, mat_wall):
-    """Add gabled/hipped Mediterranean terracotta roof with overhangs."""
+def _add_uv_pitched_roof(bm: bmesh.types.BMesh, uv_layer, cx, cy, z_eave, sx, sy, ridge_h, mat_roof, mat_wall,
+                         u_range=(0.51, 0.66), v_range=(0.26, 0.49)):
+    """Add gabled/hipped Mediterranean terracotta roof with overhangs mapped to chosen roof tile zone."""
     hx, hy = sx * 0.5, sy * 0.5
+    u0, u1 = u_range
+    v0, v1 = v_range
+    um = (u0 + u1) * 0.5
+    ui0 = u0 + (u1 - u0) * 0.14
+    ui1 = u1 - (u1 - u0) * 0.14
+
     p_fl = bm.verts.new((cx - hx, cy - hy, z_eave))
     p_fr = bm.verts.new((cx + hx, cy - hy, z_eave))
     p_br = bm.verts.new((cx + hx, cy + hy, z_eave))
@@ -513,10 +520,10 @@ def _add_uv_pitched_roof(bm: bmesh.types.BMesh, uv_layer, cx, cy, z_eave, sx, sy
     r_r = bm.verts.new((cx + hx * 0.72, cy, z_eave + ridge_h))
 
     roof_faces = [
-        ((p_fl, p_fr, r_r, r_l), [(0.51, 0.26), (0.99, 0.26), (0.92, 0.49), (0.58, 0.49)]),
-        ((p_br, p_bl, r_l, r_r), [(0.51, 0.26), (0.99, 0.26), (0.92, 0.49), (0.58, 0.49)]),
-        ((p_fr, p_br, r_r), [(0.51, 0.26), (0.99, 0.26), (0.75, 0.49)]),
-        ((p_bl, p_fl, r_l), [(0.51, 0.26), (0.99, 0.26), (0.75, 0.49)]),
+        ((p_fl, p_fr, r_r, r_l), [(u0, v0), (u1, v0), (ui1, v1), (ui0, v1)]),
+        ((p_br, p_bl, r_l, r_r), [(u0, v0), (u1, v0), (ui1, v1), (ui0, v1)]),
+        ((p_fr, p_br, r_r), [(u0, v0), (u1, v0), (um, v1)]),
+        ((p_bl, p_fl, r_l), [(u0, v0), (u1, v0), (um, v1)]),
     ]
     for verts, uvs in roof_faces:
         f = bm.faces.new(verts)
@@ -529,17 +536,35 @@ def _add_uv_pitched_roof(bm: bmesh.types.BMesh, uv_layer, cx, cy, z_eave, sx, sy
         lp[uv_layer].uv = (0.05, 0.95)
 
 
-def _finalize_kit_obj(name: str, bm: bmesh.types.BMesh, mats_list: list):
+def _finalize_kit_obj(name: str, bm: bmesh.types.BMesh, mats_list: list, smooth_layer=None):
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.faces.ensure_lookup_table()
+    smooth_flags = [bool(f[smooth_layer]) for f in bm.faces] if smooth_layer is not None else None
     mesh = bpy.data.meshes.new(name)
     bm.to_mesh(mesh)
     bm.free()
+    if smooth_flags is not None and len(smooth_flags) == len(mesh.polygons):
+        for poly, flag in zip(mesh.polygons, smooth_flags):
+            poly.use_smooth = flag
     for m in mats_list:
         mesh.materials.append(m)
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.collection.objects.link(obj)
     obj.location = Vector((0.0, 0.0, 0.0))
     return obj
+
+
+def _split_sharp_smooth_edges(bm: bmesh.types.BMesh, smooth_layer, angle_deg: float = 45.0):
+    """Split >angle_deg edges on smooth-flagged faces so curved domes/cylinders keep crisp caps."""
+    thresh = math.radians(angle_deg)
+    to_split = []
+    for e in bm.edges:
+        if e.is_boundary:
+            continue
+        if any(f[smooth_layer] for f in e.link_faces) and e.calc_face_angle(0.0) > thresh:
+            to_split.append(e)
+    if to_split:
+        bmesh.ops.split_edges(bm, edges=to_split)
 
 
 def build_kemer_buildings_kit():
@@ -563,7 +588,7 @@ def build_kemer_buildings_kit():
     _add_uv_box(bm_v, uv_v, 0.0, -5.9, 3.5, 6.4, 0.14, 0.85, 2)
     _add_uv_box(bm_v, uv_v, -2.6, -5.6, 0.15, 0.45, 0.45, 3.05, 1)
     _add_uv_box(bm_v, uv_v, 2.6, -5.6, 0.15, 0.45, 0.45, 3.05, 1)
-    _add_uv_pitched_roof(bm_v, uv_v, 0.0, 0.0, 6.55, 12.8, 10.8, 2.9, 0, 1)
+    _add_uv_pitched_roof(bm_v, uv_v, 0.0, 0.0, 6.55, 12.8, 10.8, 2.9, 0, 1, u_range=(0.51, 0.66))
     _add_uv_box(bm_v, uv_v, 3.2, 1.8, 7.6, 0.9, 0.9, 2.2, 1)
     _finalize_kit_obj("Villa_Mesh", bm_v, kit_mats)
 
@@ -579,7 +604,7 @@ def build_kemer_buildings_kit():
         _add_uv_box(bm_a, uv_a, 0.0, -6.7, bz + 0.28, 16.2, 0.14, 0.78, 2)
         _add_uv_box(bm_a, uv_a, 0.0, 6.1, bz, 16.2, 1.4, 0.28, 1)
         _add_uv_box(bm_a, uv_a, 0.0, 6.7, bz + 0.28, 16.2, 0.14, 0.78, 2)
-    _add_uv_pitched_roof(bm_a, uv_a, 0.0, 0.0, 13.4, 16.8, 12.8, 3.1, 0, 1)
+    _add_uv_pitched_roof(bm_a, uv_a, 0.0, 0.0, 13.4, 16.8, 12.8, 3.1, 0, 1, u_range=(0.67, 0.83))
     _finalize_kit_obj("Apartment_Mesh", bm_a, kit_mats)
 
     # 3. Hotel_Mesh (25x17m, z=-1.5..+22.0m)
@@ -595,14 +620,15 @@ def build_kemer_buildings_kit():
     for px in (-12.0, 0.0, 12.0):
         for py in (-8.1, 8.1):
             _add_uv_box(bm_h, uv_h, px, py, 0.5, 1.8, 1.4, 18.2, 1)
-    _add_uv_box(bm_h, uv_h, 0.0, 0.0, 18.5, 25.6, 17.6, 0.9, 0, (0.52, 0.98), (0.26, 0.48))
-    _add_uv_box(bm_h, uv_h, 0.0, 0.0, 19.4, 11.0, 7.5, 2.2, 0, (0.52, 0.98), (0.52, 0.98))
-    _add_uv_pitched_roof(bm_h, uv_h, 0.0, 0.0, 21.6, 12.0, 8.4, 1.8, 0, 1)
+    _add_uv_box(bm_h, uv_h, 0.0, 0.0, 18.5, 25.6, 17.6, 0.9, 0, (0.84, 0.99), (0.26, 0.48))
+    _add_uv_box(bm_h, uv_h, 0.0, 0.0, 19.4, 11.0, 7.5, 2.2, 0, (0.52, 0.98), (0.80, 0.98))
+    _add_uv_pitched_roof(bm_h, uv_h, 0.0, 0.0, 21.6, 12.0, 8.4, 1.8, 0, 1, u_range=(0.51, 0.66))
     _finalize_kit_obj("Hotel_Mesh", bm_h, kit_mats)
 
-    # 4. Mosque_Landmark — unmistakable Ottoman coastal mosque (courtyard plinth, large central lead dome, 4 half-domes, twin slender minarets w/ serefe balconies)
+    # 4. Mosque_Landmark — unmistakable Ottoman coastal mosque (smooth domes, drums, minaret shafts/spires)
     bm_m = bmesh.new()
     uv_m = bm_m.loops.layers.uv.verify()
+    smooth_m = bm_m.faces.layers.int.new("smooth_flag")
     # Courtyard Stone Plinth (26x26m, z=-2.0..+0.8m) + Low Courtyard Perimeter Walls & Entrance Portico
     _add_uv_box(bm_m, uv_m, 0.0, 0.0, -2.0, 26.0, 26.0, 2.8, 0, (0.02, 0.48), (0.02, 0.20))
     for wy in (-12.4, 12.4):
@@ -614,12 +640,13 @@ def build_kemer_buildings_kit():
     for px in (-4.8, -1.6, 1.6, 4.8):
         _add_uv_box(bm_m, uv_m, px, -10.5, 0.8, 0.8, 0.8, 4.4, 1)
     for px in (-3.2, 0.0, 3.2):
-        ret_pd = bmesh.ops.create_uvsphere(bm_m, u_segments=12, v_segments=8, radius=1.45)
+        ret_pd = bmesh.ops.create_uvsphere(bm_m, u_segments=14, v_segments=10, radius=1.45)
         bmesh.ops.scale(bm_m, vec=(1.0, 1.0, 0.65), verts=ret_pd["verts"])
         bmesh.ops.translate(bm_m, vec=(px, -9.2, 5.3), verts=ret_pd["verts"])
         for v in ret_pd["verts"]:
             for f in v.link_faces:
                 f.material_index = 0
+                f[smooth_m] = 1
                 for lp in f.loops:
                     lp[uv_m].uv = (0.88, 0.12)
 
@@ -629,30 +656,33 @@ def build_kemer_buildings_kit():
         for cy in (-7.8, 7.8):
             _add_uv_box(bm_m, uv_m, cx, cy, 0.8, 1.8, 1.8, 10.4, 1)
 
-    # Cylindrical Clerestory Drum + Large Central Lead Dome (r=6.4m) + Gold Alem Finial
-    ret_dr = bmesh.ops.create_cone(bm_m, cap_ends=True, segments=16, radius1=6.6, radius2=6.4, depth=2.6)
-    bmesh.ops.translate(bm_m, vec=(0.0, 0.0, 12.0), verts=ret_dr["verts"])
+    # Cylindrical Clerestory Drum + Large Central Lead Dome (r=6.52m) + Gold Alem Finial
+    ret_dr = bmesh.ops.create_cone(bm_m, cap_ends=True, segments=28, radius1=6.52, radius2=6.38, depth=2.4)
+    bmesh.ops.translate(bm_m, vec=(0.0, 0.0, 11.9), verts=ret_dr["verts"])
     for v in ret_dr["verts"]:
         for f in v.link_faces:
             f.material_index = 1
+            f[smooth_m] = 1
 
-    ret_d = bmesh.ops.create_uvsphere(bm_m, u_segments=24, v_segments=14, radius=6.4)
+    ret_d = bmesh.ops.create_uvsphere(bm_m, u_segments=28, v_segments=16, radius=6.46)
     bmesh.ops.scale(bm_m, vec=(1.0, 1.0, 0.82), verts=ret_d["verts"])
-    bmesh.ops.translate(bm_m, vec=(0.0, 0.0, 13.1), verts=ret_d["verts"])
+    bmesh.ops.translate(bm_m, vec=(0.0, 0.0, 13.05), verts=ret_d["verts"])
     for v in ret_d["verts"]:
         for f in v.link_faces:
             f.material_index = 0
+            f[smooth_m] = 1
             for lp in f.loops:
                 lp[uv_m].uv = (0.88, 0.12)
 
     # 4 Distinct Cascading Half-Domes flanking Central Drum
     for sx, sy in [(-6.2, 0.0), (6.2, 0.0), (0.0, -6.2), (0.0, 6.2)]:
-        ret_sd = bmesh.ops.create_uvsphere(bm_m, u_segments=14, v_segments=10, radius=3.1)
+        ret_sd = bmesh.ops.create_uvsphere(bm_m, u_segments=16, v_segments=10, radius=3.1)
         bmesh.ops.scale(bm_m, vec=(1.0, 1.0, 0.78), verts=ret_sd["verts"])
         bmesh.ops.translate(bm_m, vec=(sx, sy, 10.8), verts=ret_sd["verts"])
         for v in ret_sd["verts"]:
             for f in v.link_faces:
                 f.material_index = 0
+                f[smooth_m] = 1
                 for lp in f.loops:
                     lp[uv_m].uv = (0.88, 0.12)
 
@@ -663,116 +693,165 @@ def build_kemer_buildings_kit():
     for mx in (-10.4, 10.4):
         my = -8.2
         _add_uv_box(bm_m, uv_m, mx, my, 0.8, 3.0, 3.0, 6.2, 1)
-        ret_sh = bmesh.ops.create_cone(bm_m, cap_ends=True, segments=14, radius1=1.20, radius2=0.92, depth=20.0)
+        ret_sh = bmesh.ops.create_cone(bm_m, cap_ends=True, segments=16, radius1=1.20, radius2=0.92, depth=20.0)
         bmesh.ops.translate(bm_m, vec=(mx, my, 17.0), verts=ret_sh["verts"])
         for v in ret_sh["verts"]:
             for f in v.link_faces:
                 f.material_index = 1
+                f[smooth_m] = 1
         # Twin Serefe Balconies with crisp overhang rings
         for bz in (17.2, 23.2):
-            ret_bal = bmesh.ops.create_cone(bm_m, cap_ends=True, segments=14, radius1=1.72, radius2=1.62, depth=0.75)
+            ret_bal = bmesh.ops.create_cone(bm_m, cap_ends=True, segments=16, radius1=1.72, radius2=1.62, depth=0.75)
             bmesh.ops.translate(bm_m, vec=(mx, my, bz), verts=ret_bal["verts"])
             for v in ret_bal["verts"]:
                 for f in v.link_faces:
                     f.material_index = 1
+                    f[smooth_m] = 1
         # Conical lead spire + gold spire alem
-        ret_sp = bmesh.ops.create_cone(bm_m, cap_ends=True, segments=14, radius1=0.98, radius2=0.06, depth=6.2)
+        ret_sp = bmesh.ops.create_cone(bm_m, cap_ends=True, segments=16, radius1=0.98, radius2=0.06, depth=6.2)
         bmesh.ops.translate(bm_m, vec=(mx, my, 30.0), verts=ret_sp["verts"])
         for v in ret_sp["verts"]:
             for f in v.link_faces:
                 f.material_index = 0
+                f[smooth_m] = 1
                 for lp in f.loops:
                     lp[uv_m].uv = (0.88, 0.12)
         _add_uv_box(bm_m, uv_m, mx, my, 33.1, 0.20, 0.20, 1.8, 3)
 
-    _finalize_kit_obj("Mosque_Landmark", bm_m, kit_mats)
+    bmesh.ops.recalc_face_normals(bm_m, faces=bm_m.faces)
+    _split_sharp_smooth_edges(bm_m, smooth_m, angle_deg=45.0)
+    _finalize_kit_obj("Mosque_Landmark", bm_m, kit_mats, smooth_layer=smooth_m)
 
     bpy.ops.export_scene.gltf(filepath=str(MOD_DIR / "kemer_buildings_kit.glb"), export_format="GLB", export_yup=True)
     print("Exported new kemer_buildings_kit.glb (Villa_Mesh, Apartment_Mesh, Hotel_Mesh, Mosque_Landmark)")
 
 
-def _add_organic_cluster(bm: bmesh.types.BMesh, cx, cy, cz, sx, sy, sz, mat_i, seed_off=0.0):
-    """Create a sculpted Mediterranean foliage cluster with deterministic multi-lobe organic noise."""
-    ret_c = bmesh.ops.create_icosphere(bm, subdivisions=2, radius=1.0)
-    for v in ret_c["verts"]:
-        p = v.co
-        lobe = (
-            0.16 * math.sin(p.x * 4.2 + seed_off) * math.cos(p.y * 3.8 - seed_off * 0.7)
-            + 0.11 * math.cos(p.z * 5.1 + p.x * 2.9 + seed_off * 1.3)
-        )
-        # Flatten bottom slightly for classic Mediterranean Stone Pine umbrella canopy
-        z_flat = p.z * (0.72 if p.z < 0.0 else 1.0)
-        v.co = Vector((
-            cx + p.x * sx * (1.0 + lobe),
-            cy + p.y * sy * (1.0 + lobe),
-            cz + z_flat * sz * (1.0 + lobe * 0.75),
-        ))
-    for v in ret_c["verts"]:
-        for f in v.link_faces:
-            f.material_index = mat_i
+def _add_contact_shadow_disc(bm: bmesh.types.BMesh, radius: float, z_pos: float = 0.08, segs: int = 8, mat_i: int = 4):
+    """Flat slightly crowned circular AO contact shadow disc so trees sit grounded with cast_shadow=OFF."""
+    v_ctr = bm.verts.new((0.0, 0.0, z_pos + 0.006))
+    rim = []
+    for k in range(segs):
+        ang = (k / float(segs)) * math.tau
+        rim.append(bm.verts.new((math.cos(ang) * radius, math.sin(ang) * radius, z_pos - 0.004)))
+    for k in range(segs):
+        kn = (k + 1) % segs
+        f = bm.faces.new((v_ctr, rim[k], rim[kn]))
+        f.material_index = mat_i
+
+
+def _add_stone_pine_umbrella(bm: bmesh.types.BMesh, cx: float, cy: float, z_bot: float, z_mid: float, z_top: float,
+                             r_rim: float, segs: int, mat_i: int, seed: float, two_ring: bool = True):
+    """Sculpted low-poly Mediterranean stone-pine umbrella crown (32 tris if two_ring, 16 tris if single)."""
+    v_bot = bm.verts.new((cx, cy, z_bot))
+    v_top = bm.verts.new((cx, cy, z_top))
+    rim_ring = []
+    sh_ring = []
+    for k in range(segs):
+        ang = (k / float(segs)) * math.tau
+        lobe = 1.0 + 0.10 * math.sin(ang * 3.0 + seed) + 0.06 * math.cos(ang * 5.0 - seed)
+        z_und = 0.16 * math.sin(ang * 3.0 + seed * 1.4)
+        rx = cx + math.cos(ang) * r_rim * lobe
+        ry = cy + math.sin(ang) * r_rim * lobe
+        rim_ring.append(bm.verts.new((rx, ry, z_mid + z_und)))
+        if two_ring:
+            sx = cx + math.cos(ang) * r_rim * 0.66 * lobe
+            sy = cy + math.sin(ang) * r_rim * 0.66 * lobe
+            sz = z_mid + (z_top - z_mid) * 0.62 + z_und * 0.55
+            sh_ring.append(bm.verts.new((sx, sy, sz)))
+
+    for k in range(segs):
+        kn = (k + 1) % segs
+        f_under = bm.faces.new((v_bot, rim_ring[kn], rim_ring[k]))
+        f_under.material_index = mat_i
+        if two_ring:
+            f_skirt = bm.faces.new((rim_ring[k], rim_ring[kn], sh_ring[kn], sh_ring[k]))
+            f_skirt.material_index = mat_i
+            f_cap = bm.faces.new((sh_ring[k], sh_ring[kn], v_top))
+            f_cap.material_index = mat_i
+        else:
+            f_cap = bm.faces.new((rim_ring[k], rim_ring[kn], v_top))
+            f_cap.material_index = mat_i
+
+
+def _add_cypress_tier(bm: bmesh.types.BMesh, cx: float, cy: float, z_bot: float, z_belly: float, z_top: float,
+                      r_belly: float, segs: int, mat_i: int, seed: float, cap_bottom: bool = True):
+    """Sculpted 7-segment tapered flame-cypress tier (14 tris with bottom cap, 7 tris top spire)."""
+    v_top = bm.verts.new((cx, cy, z_top))
+    v_bot = bm.verts.new((cx, cy, z_bot)) if cap_bottom else None
+    ring = []
+    for k in range(segs):
+        ang = (k / float(segs)) * math.tau
+        lobe = 1.0 + 0.08 * math.sin(ang * 3.0 + seed)
+        ring.append(bm.verts.new((
+            cx + math.cos(ang) * r_belly * lobe,
+            cy + math.sin(ang) * r_belly * lobe,
+            z_belly + 0.14 * math.cos(ang * 2.0 + seed),
+        )))
+    for k in range(segs):
+        kn = (k + 1) % segs
+        f_top = bm.faces.new((ring[k], ring[kn], v_top))
+        f_top.material_index = mat_i
+        if cap_bottom:
+            f_bot = bm.faces.new((v_bot, ring[kn], ring[k]))
+            f_bot.material_index = mat_i
 
 
 def build_mediterranean_trees_kit():
-    """Export NEW assets/models/mediterranean_trees_kit.glb with Pine_Tree_Mesh & Cypress_Tree_Mesh."""
+    """Export 9x lighter smooth assets/models/mediterranean_trees_kit.glb:
+    Pine_Tree_Mesh (~68 tris) & Cypress_Tree_Mesh (~56 tris), each with Tree_BaseShadow contact disc.
+    """
     clear_scene()
     m_bark = make_mat("Tree_Bark", (0.24, 0.16, 0.10, 1.0), 0.94, 0.0)
     m_pine_a = make_mat("Tree_PineDark", (0.055, 0.145, 0.048, 1.0), 0.90, 0.0)
     m_pine_b = make_mat("Tree_PineOlive", (0.085, 0.185, 0.062, 1.0), 0.88, 0.0)
     m_cyp = make_mat("Tree_Cypress", (0.042, 0.115, 0.045, 1.0), 0.90, 0.0)
-    tree_mats = [m_bark, m_pine_a, m_pine_b, m_cyp]
+    m_base_shadow = make_mat("Tree_BaseShadow", (0.14, 0.15, 0.10, 1.0), 0.98, 0.0)
+    tree_mats = [m_bark, m_pine_a, m_pine_b, m_cyp, m_base_shadow]
 
-    # 1. Pine_Tree_Mesh (Mediterranean Stone/Umbrella Pine with root flare to z=-1.8m & organic layered cluster canopy)
+    # 1. Pine_Tree_Mesh: 6-sided trunk (12 tris) + 2 stacked 8-seg sculpted umbrella crowns (32 + 16 tris) + tucked root flare (8 tris) = 68 tris
     bm_p = bmesh.new()
-    ret_tr = bmesh.ops.create_cone(bm_p, cap_ends=True, segments=8, radius1=0.72, radius2=0.26, depth=11.5)
-    bmesh.ops.translate(bm_p, vec=(0.0, 0.0, 3.95), verts=ret_tr["verts"])
+    ret_tr = bmesh.ops.create_cone(bm_p, cap_ends=False, segments=6, radius1=0.62, radius2=0.24, depth=12.0)
+    bmesh.ops.translate(bm_p, vec=(0.0, 0.0, 5.05), verts=ret_tr["verts"])
     for v in ret_tr["verts"]:
         for f in v.link_faces:
             f.material_index = 0
-    for bx, by, bz_top in [(2.1, 1.3, 12.2), (-2.1, -1.1, 11.8), (0.8, -2.0, 11.9)]:
-        p0 = Vector((0.0, 0.0, 8.2))
-        p1 = Vector((bx, by, bz_top))
-        dv = p1 - p0
-        ret_lb = bmesh.ops.create_cone(bm_p, cap_ends=True, segments=6, radius1=0.26, radius2=0.11, depth=dv.length)
-        q_rot = Vector((0, 0, 1)).rotation_difference(dv.normalized()).to_matrix()
-        bmesh.ops.rotate(bm_p, cent=(0, 0, 0), matrix=q_rot, verts=ret_lb["verts"])
-        bmesh.ops.translate(bm_p, vec=(p0 + p1) * 0.5, verts=ret_lb["verts"])
-        for v in ret_lb["verts"]:
-            for f in v.link_faces:
-                f.material_index = 0
 
-    crowns = [
-        (0.0, 0.0, 13.0, 4.3, 4.1, 2.0, 1, 0.2),
-        (-2.2, 1.5, 11.4, 3.2, 3.0, 1.7, 2, 1.7),
-        (2.3, -1.2, 11.3, 3.3, 3.1, 1.8, 1, 3.1),
-        (1.3, 2.1, 12.2, 2.9, 2.8, 1.6, 2, 4.5),
-        (-1.5, -2.0, 12.1, 3.0, 2.8, 1.6, 1, 5.9),
-        (-0.3, 0.4, 14.2, 2.8, 2.7, 1.4, 2, 7.3),
-    ]
-    for cx, cy, cz, sx, sy, sz, mat_i, sd in crowns:
-        _add_organic_cluster(bm_p, cx, cy, cz, sx, sy, sz, mat_i, sd)
+    _add_stone_pine_umbrella(bm_p, 0.0, 0.0, z_bot=10.2, z_mid=11.0, z_top=13.0, r_rim=4.4, segs=8, mat_i=1, seed=0.4, two_ring=True)
+    _add_stone_pine_umbrella(bm_p, 0.45, -0.35, z_bot=12.3, z_mid=12.8, z_top=14.4, r_rim=2.85, segs=8, mat_i=2, seed=2.1, two_ring=False)
+    _add_contact_shadow_disc(bm_p, radius=0.95, z_pos=0.06, segs=8, mat_i=4)
+
     bmesh.ops.recalc_face_normals(bm_p, faces=bm_p.faces)
-    _finalize_kit_obj("Pine_Tree_Mesh", bm_p, tree_mats)
+    sharp_p = [e for e in bm_p.edges if not e.is_boundary and e.calc_face_angle(0.0) > math.radians(68.0)]
+    if sharp_p:
+        bmesh.ops.split_edges(bm_p, edges=sharp_p)
+    pine_obj = _finalize_kit_obj("Pine_Tree_Mesh", bm_p, tree_mats)
+    for poly in pine_obj.data.polygons:
+        poly.use_smooth = True
 
-    # 2. Cypress_Tree_Mesh (Tall sculpted Mediterranean flame cypress, height ~19m, root base z=-1.8m)
+    # 2. Cypress_Tree_Mesh: 6-sided trunk (12 tris) + 3 tapered 7-seg flame tiers (14 + 14 + 7 = 35 tris) + 9-seg contact shadow (9 tris) = 56 tris
     bm_c = bmesh.new()
-    ret_ct = bmesh.ops.create_cone(bm_c, cap_ends=True, segments=7, radius1=0.48, radius2=0.14, depth=7.6)
-    bmesh.ops.translate(bm_c, vec=(0.0, 0.0, 2.0), verts=ret_ct["verts"])
+    ret_ct = bmesh.ops.create_cone(bm_c, cap_ends=False, segments=6, radius1=0.44, radius2=0.18, depth=5.6)
+    bmesh.ops.translate(bm_c, vec=(0.0, 0.0, 1.85), verts=ret_ct["verts"])
     for v in ret_ct["verts"]:
         for f in v.link_faces:
             f.material_index = 0
 
-    tiers = [
-        (0.0, 0.0, 4.6, 1.55, 1.55, 2.7, 0.4),
-        (0.12, -0.10, 7.6, 1.62, 1.62, 2.9, 1.9),
-        (-0.10, 0.12, 10.8, 1.42, 1.42, 2.8, 3.2),
-        (0.06, 0.05, 13.8, 1.12, 1.12, 2.5, 4.8),
-        (-0.04, -0.04, 16.4, 0.76, 0.76, 2.1, 6.1),
-        (0.0, 0.0, 18.5, 0.40, 0.40, 1.5, 7.4),
-    ]
-    for tx, ty, tz, sx, sy, sz, sd in tiers:
-        _add_organic_cluster(bm_c, tx, ty, tz, sx, sy, sz, 3, sd)
+    _add_cypress_tier(bm_c, 0.0, 0.0, z_bot=3.3, z_belly=4.8, z_top=9.6, r_belly=1.62, segs=7, mat_i=3, seed=0.5, cap_bottom=True)
+    _add_cypress_tier(bm_c, 0.08, -0.06, z_bot=7.6, z_belly=9.4, z_top=14.4, r_belly=1.36, segs=7, mat_i=3, seed=2.2, cap_bottom=True)
+    _add_cypress_tier(bm_c, -0.04, 0.04, z_bot=10.8, z_belly=11.1, z_top=19.0, r_belly=0.76, segs=7, mat_i=3, seed=4.1, cap_bottom=False)
+    _add_contact_shadow_disc(bm_c, radius=0.65, z_pos=0.06, segs=9, mat_i=4)
+
     bmesh.ops.recalc_face_normals(bm_c, faces=bm_c.faces)
-    _finalize_kit_obj("Cypress_Tree_Mesh", bm_c, tree_mats)
+    sharp_c = [e for e in bm_c.edges if not e.is_boundary and e.calc_face_angle(0.0) > math.radians(68.0)]
+    if sharp_c:
+        bmesh.ops.split_edges(bm_c, edges=sharp_c)
+    cyp_obj = _finalize_kit_obj("Cypress_Tree_Mesh", bm_c, tree_mats)
+    for poly in cyp_obj.data.polygons:
+        poly.use_smooth = True
+
+    pine_tris = sum(len(p.vertices) - 2 for p in pine_obj.data.polygons)
+    cyp_tris = sum(len(p.vertices) - 2 for p in cyp_obj.data.polygons)
+    print(f"Tree kit poly count -> Pine_Tree_Mesh: {pine_tris} tris, Cypress_Tree_Mesh: {cyp_tris} tris")
 
     bpy.ops.export_scene.gltf(filepath=str(MOD_DIR / "mediterranean_trees_kit.glb"), export_format="GLB", export_yup=True)
     print("Exported new mediterranean_trees_kit.glb (Pine_Tree_Mesh, Cypress_Tree_Mesh)")

@@ -56,6 +56,61 @@ def _periodic_fbm(h: int, w: int, base_freq: int, octaves: int, seed: int) -> np
     return acc / max(1e-5, norm)
 
 
+def _np_smoothstep(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
+    if edge1 < edge0:
+        return 1.0 - _np_smoothstep(edge1, edge0, x)
+    t = np.clip((x - edge0) / max(1e-6, edge1 - edge0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _worley_2d(h: int, w: int, freq: int, seed: int, periodic: bool = False) -> np.ndarray:
+    """Fast vectorized 3x3 Worley inverted cellular billow field in [0, 1]."""
+    rng = np.random.default_rng(seed)
+    pts_x = rng.random((freq, freq), dtype=np.float32)
+    pts_y = rng.random((freq, freq), dtype=np.float32)
+
+    yy = (np.arange(h, dtype=np.float32) / float(h)) * float(freq)
+    xx = (np.arange(w, dtype=np.float32) / float(w)) * float(freq)
+    cy = np.floor(yy).astype(np.int32)
+    cx = np.floor(xx).astype(np.int32)
+
+    min_d2 = np.full((h, w), 10.0, dtype=np.float32)
+    for dy in (-1, 0, 1):
+        ny_raw = cy + dy
+        ny = (ny_raw % freq) if periodic else np.clip(ny_raw, 0, freq - 1)
+        for dx in (-1, 0, 1):
+            nx_raw = cx + dx
+            nx = (nx_raw % freq) if periodic else np.clip(nx_raw, 0, freq - 1)
+            fx = (nx_raw.astype(np.float32))[None, :] + pts_x[ny[:, None], nx[None, :]]
+            fy = (ny_raw.astype(np.float32))[:, None] + pts_y[ny[:, None], nx[None, :]]
+            d2 = (fx - xx[None, :]) ** 2 + (fy - yy[:, None]) ** 2
+            min_d2 = np.minimum(min_d2, d2)
+
+    dist = np.sqrt(np.clip(min_d2, 0.0, 2.0))
+    # Inverted dome-shaped Worley lobe for puffy cumulus billows
+    billow = np.clip(1.0 - dist * 1.05, 0.0, 1.0)
+    return (billow * (2.0 - billow)).astype(np.float32)
+
+
+def _height_to_normal_rgb(height: np.ndarray, strength: float = 3.2, periodic: bool = True) -> np.ndarray:
+    """Derive OpenGL +Y tangent-space RGB normal map via central-difference height gradients."""
+    h = height.astype(np.float32)
+    if periodic:
+        dx = (np.roll(h, -1, axis=1) - np.roll(h, 1, axis=1)) * 0.5
+        dy = (np.roll(h, -1, axis=0) - np.roll(h, 1, axis=0)) * 0.5
+    else:
+        dy, dx = np.gradient(h)
+    nx = -dx * strength
+    ny = dy * strength
+    nz = np.ones_like(h, dtype=np.float32)
+    inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
+    nx *= inv_len
+    ny *= inv_len
+    nz *= inv_len
+    rgb = np.stack([nx * 0.5 + 0.5, ny * 0.5 + 0.5, nz * 0.5 + 0.5], axis=-1) * 255.0
+    return np.clip(rgb, 0.0, 255.0).astype(np.uint8)
+
+
 def _draw_turkish_flag(draw: ImageDraw.ImageDraw, cx: int, cy: int, h: int,
                        red_col=(206, 18, 34), white_col=(242, 244, 246)):
     w = int(h * 1.5)
@@ -151,48 +206,60 @@ def build_kaan_textures():
     fine_grain = rng.normal(0.0, 1.4, (W, W)).astype(np.float32)
     panel_fbm = _periodic_fbm(W, W, 12, 3, seed=42) - 0.5
 
-    # Have-Glass V low-observability TurAF air-superiority matte-satin grey (no copper specular blow-out)
+    # Have-Glass V graphite-slate metallic-satin PBR (calibrated 96..134 albedo)
     base = np.zeros((W, W, 3), dtype=np.float32)
-    base[:, :, 0] = 114.0 + fine_grain + panel_fbm * 6.0
-    base[:, :, 1] = 120.0 + fine_grain + panel_fbm * 6.0
-    base[:, :, 2] = 128.0 + fine_grain + panel_fbm * 6.5
+    base[:, :, 0] = 112.0 + fine_grain + panel_fbm * 7.0
+    base[:, :, 1] = 116.0 + fine_grain + panel_fbm * 7.0
+    base[:, :, 2] = 122.0 + fine_grain + panel_fbm * 7.5
 
     img = Image.fromarray(base.clip(0, 255).astype(np.uint8), mode="RGB")
     draw = ImageDraw.Draw(img)
     h_img = Image.new("L", (W, W), 128)
     h_draw = ImageDraw.Draw(h_img)
-    rough_img = Image.new("L", (W, W), 156)  # ~0.61 roughness
+    rough_img = Image.new("L", (W, W), 108)  # 0.424 metallic-satin Have-Glass V (target 97..122)
     r_draw = ImageDraw.Draw(rough_img)
-    metal_img = Image.new("L", (W, W), 28)   # ~0.11 metallic (<= 0.14 stealth RAM)
+    metal_img = Image.new("L", (W, W), 64)   # 0.251 Have-Glass V RAM metallic sheen (target 51..77)
     m_draw = ImageDraw.Draw(metal_img)
 
-    dark_splinter = (76, 82, 91)
-    mid_splinter = (96, 102, 111)
-    light_splinter = (130, 136, 144)
-    ram_tape = (62, 67, 74)
-    seam_col = (46, 51, 58)
+    dark_splinter = (98, 102, 108)
+    mid_splinter = (106, 110, 116)
+    light_splinter = (128, 131, 136)
+    ram_tape = (88, 92, 98)
+    seam_col = (60, 64, 70)
 
-    # 1. Low-Observability Turkish Air Force 3-Tone Geometric Splinter Scheme
+    # 1. Low-Observability Turkish Air Force Two/Three-Tone Have-Glass V Splinter Scheme
     _draw_sym_polygon(draw, [(0.0, 7.2), (0.95, 5.1), (2.25, 2.2), (0.90, 0.2), (0.0, 1.8)], dark_splinter, W, width=0)
-    _draw_sym_polygon(r_draw, [(0.0, 7.2), (0.95, 5.1), (2.25, 2.2), (0.90, 0.2), (0.0, 1.8)], 164, W, width=0)
+    _draw_sym_polygon(r_draw, [(0.0, 7.2), (0.95, 5.1), (2.25, 2.2), (0.90, 0.2), (0.0, 1.8)], 115, W, width=0)
+    _draw_sym_polygon(m_draw, [(0.0, 7.2), (0.95, 5.1), (2.25, 2.2), (0.90, 0.2), (0.0, 1.8)], 58, W, width=0)
 
     _draw_sym_polygon(draw, [(2.05, 2.0), (5.05, -0.55), (4.20, -2.95), (1.45, -2.05)], dark_splinter, W, width=0)
-    _draw_sym_polygon(r_draw, [(2.05, 2.0), (5.05, -0.55), (4.20, -2.95), (1.45, -2.05)], 164, W, width=0)
+    _draw_sym_polygon(r_draw, [(2.05, 2.0), (5.05, -0.55), (4.20, -2.95), (1.45, -2.05)], 115, W, width=0)
+    _draw_sym_polygon(m_draw, [(2.05, 2.0), (5.05, -0.55), (4.20, -2.95), (1.45, -2.05)], 58, W, width=0)
 
     _draw_sym_polygon(draw, [(0.0, -2.1), (1.55, -3.5), (1.78, -6.7), (0.45, -8.2), (0.0, -7.4)], dark_splinter, W, width=0)
+    _draw_sym_polygon(r_draw, [(0.0, -2.1), (1.55, -3.5), (1.78, -6.7), (0.45, -8.2), (0.0, -7.4)], 114, W, width=0)
+    _draw_sym_polygon(m_draw, [(0.0, -2.1), (1.55, -3.5), (1.78, -6.7), (0.45, -8.2), (0.0, -7.4)], 59, W, width=0)
+
     _draw_sym_polygon(draw, [(4.70, -2.1), (6.70, -3.5), (6.70, -4.6), (3.65, -3.95)], mid_splinter, W, width=0)
+    _draw_sym_polygon(r_draw, [(4.70, -2.1), (6.70, -3.5), (6.70, -4.6), (3.65, -3.95)], 111, W, width=0)
+    _draw_sym_polygon(m_draw, [(4.70, -2.1), (6.70, -3.5), (6.70, -4.6), (3.65, -3.95)], 62, W, width=0)
+
     _draw_sym_polygon(draw, [(1.65, -7.0), (4.35, -8.6), (4.35, -9.85), (1.45, -9.45)], dark_splinter, W, width=0)
+    _draw_sym_polygon(r_draw, [(1.65, -7.0), (4.35, -8.6), (4.35, -9.85), (1.45, -9.45)], 114, W, width=0)
+    _draw_sym_polygon(m_draw, [(1.65, -7.0), (4.35, -8.6), (4.35, -9.85), (1.45, -9.45)], 58, W, width=0)
+
     _draw_sym_polygon(draw, [(1.45, 3.25), (3.60, 1.05), (2.60, -0.40), (1.10, 1.25)], light_splinter, W, width=0)
-    _draw_sym_polygon(r_draw, [(1.45, 3.25), (3.60, 1.05), (2.60, -0.40), (1.10, 1.25)], 146, W, width=0)
+    _draw_sym_polygon(r_draw, [(1.45, 3.25), (3.60, 1.05), (2.60, -0.40), (1.10, 1.25)], 100, W, width=0)
+    _draw_sym_polygon(m_draw, [(1.45, 3.25), (3.60, 1.05), (2.60, -0.40), (1.10, 1.25)], 73, W, width=0)
 
     # 2. Dark RAM Leading-Edge & Trailing-Edge Radar-Absorbent Sealant Strips
     _draw_sym_polygon(draw, [(1.40, 3.30), (6.75, -2.00), (6.75, -2.38), (1.40, 2.84)], ram_tape, W, width=0)
-    _draw_sym_polygon(r_draw, [(1.40, 3.30), (6.75, -2.00), (6.75, -2.38), (1.40, 2.84)], 172, W, width=0)
-    _draw_sym_polygon(m_draw, [(1.40, 3.30), (6.75, -2.00), (6.75, -2.38), (1.40, 2.84)], 18, W, width=0)
+    _draw_sym_polygon(r_draw, [(1.40, 3.30), (6.75, -2.00), (6.75, -2.38), (1.40, 2.84)], 119, W, width=0)
+    _draw_sym_polygon(m_draw, [(1.40, 3.30), (6.75, -2.00), (6.75, -2.38), (1.40, 2.84)], 53, W, width=0)
 
     _draw_sym_polygon(draw, [(1.45, -7.15), (4.38, -8.75), (4.38, -9.02), (1.45, -7.48)], ram_tape, W, width=0)
-    _draw_sym_polygon(r_draw, [(1.45, -7.15), (4.38, -8.75), (4.38, -9.02), (1.45, -7.48)], 172, W, width=0)
-    _draw_sym_polygon(m_draw, [(1.45, -7.15), (4.38, -8.75), (4.38, -9.02), (1.45, -7.48)], 18, W, width=0)
+    _draw_sym_polygon(r_draw, [(1.45, -7.15), (4.38, -8.75), (4.38, -9.02), (1.45, -7.48)], 119, W, width=0)
+    _draw_sym_polygon(m_draw, [(1.45, -7.15), (4.38, -8.75), (4.38, -9.02), (1.45, -7.48)], 53, W, width=0)
 
     # Subtle DSI intake lip border line (avoids stretching dark band down curved side wall)
     for sx in (-1.0, 1.0):
@@ -289,30 +356,77 @@ def build_kaan_textures():
     dx_p, dy_p = _meter_to_px(0.0, 2.35, W)
     draw.text((dx_p - 122, dy_p), "TÜRK HAVA KUVVETLERİ", fill=(52, 58, 66), font=f_small)
 
-    # 6. Rear Nacelle Heat & Airflow Service Streaks
+    # 6. Geometric Ambient Occlusion Baking + Aft Exhaust/Titanium Soot Feathering
     yy, xx = np.mgrid[0:W, 0:W].astype(np.float32)
     x_m_grid = (xx / (W - 1) - 0.5) * 14.0
     y_m_grid = (1.0 - yy / (W - 1)) * 21.0 - 10.5
-    nac_wear = (
-        np.exp(-((np.abs(x_m_grid) - 0.76) ** 2) / (2.0 * 0.44 ** 2))
-        * np.clip((-6.3 - y_m_grid) / 2.6, 0.0, 1.0)
-        * np.clip((y_m_grid + 9.4) / 1.0, 0.0, 1.0)
+    abs_x = np.abs(x_m_grid)
+
+    # Wing-fuselage blend AO (|x| in 1.1..1.9, y in -4.3..+3.5)
+    ao_wing_root = (
+        np.exp(-((abs_x - 1.48) ** 2) / (2.0 * 0.25 ** 2))
+        * _np_smoothstep(1.05, 1.24, abs_x)
+        * _np_smoothstep(1.96, 1.72, abs_x)
+        * _np_smoothstep(-4.4, -3.4, y_m_grid)
+        * _np_smoothstep(3.6, 2.5, y_m_grid)
     )
-    albedo_arr = np.asarray(img, dtype=np.float32) - nac_wear[:, :, None] * 18.0
+    # Twin engine nacelle spine trough AO (|x| < 0.52, y < -1.0)
+    ao_spine = (
+        np.exp(-(x_m_grid ** 2) / (2.0 * 0.26 ** 2))
+        * _np_smoothstep(0.54, 0.30, abs_x)
+        * _np_smoothstep(-0.9, -2.0, y_m_grid)
+        * _np_smoothstep(-9.8, -8.8, y_m_grid)
+    )
+    # Vertical tail root AO (|x| ~ 1.44, y in -7.8..-4.8)
+    ao_vtail = (
+        np.exp(-((abs_x - 1.44) ** 2) / (2.0 * 0.22 ** 2))
+        * _np_smoothstep(-7.9, -7.1, y_m_grid)
+        * _np_smoothstep(-4.7, -5.5, y_m_grid)
+    )
+    # Stabilator root AO (|x| ~ 1.72, y in -9.5..-7.0)
+    ao_stab = (
+        np.exp(-((abs_x - 1.72) ** 2) / (2.0 * 0.20 ** 2))
+        * _np_smoothstep(-9.6, -8.9, y_m_grid)
+        * _np_smoothstep(-6.9, -7.6, y_m_grid)
+    )
+    # Intake lip crease AO (|x| in 0.90..1.58, y ~ 4.3)
+    ao_intake = (
+        _np_smoothstep(0.84, 1.04, abs_x)
+        * _np_smoothstep(1.62, 1.40, abs_x)
+        * np.exp(-((y_m_grid - 4.32) ** 2) / (2.0 * 0.32 ** 2))
+    )
+    ao_total = np.clip(
+        ao_wing_root * 0.16 + ao_spine * 0.20 + ao_vtail * 0.16 + ao_stab * 0.14 + ao_intake * 0.16,
+        0.0, 0.26,
+    )
+
+    # Subtle aft exhaust / titanium soot feathering near y = -8.4..-9.4 around twin engine nacelles
+    soot_feather = (
+        np.exp(-((abs_x - 0.76) ** 2) / (2.0 * 0.42 ** 2))
+        * _np_smoothstep(-7.3, -8.45, y_m_grid)
+        * _np_smoothstep(-9.8, -9.15, y_m_grid)
+        * (0.76 + 0.24 * (panel_fbm + 0.5))
+    )
+
+    albedo_arr = np.asarray(img, dtype=np.float32) * (1.0 - ao_total[:, :, None])
+    albedo_arr[:, :, 0] -= soot_feather * 13.0
+    albedo_arr[:, :, 1] -= soot_feather * 15.0
+    albedo_arr[:, :, 2] -= soot_feather * 17.5
     Image.fromarray(albedo_arr.clip(0, 255).astype(np.uint8), mode="RGB").save(TEX_DIR / "kaan_albedo.png")
 
-    rough_arr = np.asarray(rough_img, dtype=np.float32)
-    rough_arr = np.where(nac_wear > 0.2, np.minimum(172.0, rough_arr + nac_wear * 42.0), rough_arr)
-    Image.fromarray(rough_arr.clip(0, 255).astype(np.uint8), mode="L").save(TEX_DIR / "kaan_roughness.png")
-    metal_img.save(TEX_DIR / "kaan_metallic.png")
+    # Calibrated Have-Glass V Roughness (97..122 -> 0.38..0.48) & Metallic (51..77 -> 0.20..0.30)
+    rough_arr = np.asarray(rough_img, dtype=np.float32) + panel_fbm * 10.0 + ao_total * 14.0 + soot_feather * 12.0
+    rough_arr = np.clip(rough_arr, 97.0, 122.0)
+    Image.fromarray(rough_arr.astype(np.uint8), mode="L").save(TEX_DIR / "kaan_roughness.png")
 
-    # Crisp 4K Normal Map from panel height field
+    metal_arr = np.asarray(metal_img, dtype=np.float32) + panel_fbm * 8.0 - ao_total * 10.0 - soot_feather * 10.0
+    metal_arr = np.clip(metal_arr, 51.0, 77.0)
+    Image.fromarray(metal_arr.astype(np.uint8), mode="L").save(TEX_DIR / "kaan_metallic.png")
+
+    # Crisp 4K OpenGL +Y Tangent-Space Normal Map from panel height field
     h_arr = np.asarray(h_img, dtype=np.float32) / 255.0
-    gy_h, gx_h = np.gradient(h_arr)
-    nx = np.clip((-gx_h * 4.8) * 0.5 + 0.5, 0.0, 1.0) * 255.0
-    ny = np.clip((-gy_h * 4.8) * 0.5 + 0.5, 0.0, 1.0) * 255.0
-    nz = np.full((W, W), 252.0, dtype=np.float32)
-    Image.fromarray(np.stack([nx, ny, nz], axis=-1).astype(np.uint8), mode="RGB").save(TEX_DIR / "kaan_normal.png")
+    kaan_nrm = _height_to_normal_rgb(h_arr, strength=5.4, periodic=False)
+    Image.fromarray(kaan_nrm, mode="RGB").save(TEX_DIR / "kaan_normal.png")
 
     # Dedicated Titanium F110 Exhaust Nozzle PBR Textures (1024x1024)
     NW = 1024
@@ -334,26 +448,30 @@ def build_kaan_textures():
         TEX_DIR / "kaan_nozzle_metal.png"
     )
 
-    # Dedicated Tail Fin Texture (2048x2048)
+    # Dedicated Tail Fin Texture (2048x2048) calibrated to Have-Glass V slate + subtle root AO
     tw = 2048
     t_rng = np.random.default_rng(99)
     t_noise = t_rng.normal(0.0, 1.6, (tw, tw)).astype(np.float32)
     t_base = np.zeros((tw, tw, 3), dtype=np.float32)
-    t_base[:, :, 0] = 104.0 + t_noise
-    t_base[:, :, 1] = 112.0 + t_noise
-    t_base[:, :, 2] = 121.0 + t_noise
+    t_base[:, :, 0] = 109.0 + t_noise
+    t_base[:, :, 1] = 113.0 + t_noise
+    t_base[:, :, 2] = 119.0 + t_noise
     tail_img = Image.fromarray(t_base.clip(0, 255).astype(np.uint8), mode="RGB")
     td = ImageDraw.Draw(tail_img)
-    td.rectangle([int(tw * 0.68), 0, tw, tw], fill=(80, 87, 96))
-    td.rectangle([0, 0, int(tw * 0.08), tw], fill=(58, 63, 71))
-    td.line([(int(tw * 0.68), 0), (int(tw * 0.68), tw)], fill=(40, 44, 50), width=8)
-    td.line([(0, int(tw * 0.42)), (tw, int(tw * 0.42))], fill=(46, 51, 58), width=5)
-    td.line([(0, int(tw * 0.72)), (tw, int(tw * 0.72))], fill=(46, 51, 58), width=4)
+    td.rectangle([int(tw * 0.68), 0, tw, tw], fill=(95, 99, 106))
+    td.rectangle([0, 0, int(tw * 0.08), tw], fill=(82, 86, 93))
+    td.line([(int(tw * 0.68), 0), (int(tw * 0.68), tw)], fill=(58, 62, 68), width=8)
+    td.line([(0, int(tw * 0.42)), (tw, int(tw * 0.42))], fill=(62, 66, 72), width=5)
+    td.line([(0, int(tw * 0.72)), (tw, int(tw * 0.72))], fill=(62, 66, 72), width=4)
     _draw_turkish_flag(td, int(tw * 0.54), int(tw * 0.25), 250,
                        red_col=(166, 38, 44), white_col=(216, 222, 228))
     td.text((int(tw * 0.35), int(tw * 0.49)), "02", fill=(214, 220, 228), font=_get_font(180))
     td.text((int(tw * 0.33), int(tw * 0.64)), "KAAN", fill=(182, 190, 200), font=_get_font(88))
-    tail_img.save(TEX_DIR / "kaan_tail.png")
+    t_arr = np.asarray(tail_img, dtype=np.float32)
+    t_rows = np.linspace(1.0, 0.0, tw, dtype=np.float32)[:, None]  # v=0 at bottom
+    root_ao = _np_smoothstep(0.14, 0.0, t_rows) * 0.16
+    t_arr *= (1.0 - root_ao[:, :, None])
+    Image.fromarray(t_arr.clip(0, 255).astype(np.uint8), mode="RGB").save(TEX_DIR / "kaan_tail.png")
 
     # Crisp 512x340 Turkish Naval Ensign Flag texture (for TCG Anadolu, Airbase, Escort Frigate)
     fw, fh = 512, 340
@@ -464,146 +582,351 @@ def build_cockpit_interior_textures():
 
 
 def build_terrain_detail_maps():
-    """Generate 3 seamless 1024x1024 tileable terrain detail maps (scrub, rock, urban)."""
+    """Generate 3 seamless 1024x1024 tileable terrain detail maps + 2 tangent-space OpenGL normal maps."""
     W = 1024
     rng = np.random.default_rng(314)
 
-    # 1. Scrub Detail: Mediterranean maquis foliage + pine needles + sandy limestone dust
-    f1 = _periodic_fbm(W, W, 8, 5, seed=314)
+    # 1. Scrub Detail: rich Mediterranean deep olive-pine & warm maquis earth (NOT neon green!)
+    f1 = _periodic_fbm(W, W, 6, 5, seed=314)
     f2 = _periodic_fbm(W, W, 24, 4, seed=315)
-    speck = rng.normal(0.0, 0.04, (W, W)).astype(np.float32)
-    dry_mask = np.clip((f1 - 0.45) * 2.2, 0.0, 1.0)
+    f3 = _periodic_fbm(W, W, 64, 3, seed=316)
+    clumps = _worley_2d(W, W, 32, seed=317, periodic=True)
+    speck = rng.normal(0.0, 0.022, (W, W)).astype(np.float32)
+    dry_mask = _np_smoothstep(0.42, 0.72, f1 * 0.72 + f2 * 0.28)
+
+    # Deep olive-pine needles blended with warm maquis limestone earth
+    pine_r = 0.14 + 0.06 * f2 + 0.04 * clumps + 0.03 * f3 + speck
+    pine_g = 0.20 + 0.06 * f2 + 0.04 * clumps + 0.03 * f3 + speck
+    pine_b = 0.10 + 0.03 * f2 + 0.02 * clumps + 0.02 * f3 + speck
+
+    earth_r = 0.35 + 0.09 * f2 + 0.05 * f3 + speck
+    earth_g = 0.30 + 0.07 * f2 + 0.04 * f3 + speck
+    earth_b = 0.20 + 0.05 * f2 + 0.03 * f3 + speck
+
     scrub = np.zeros((W, W, 3), dtype=np.float32)
-    scrub[:, :, 0] = (0.16 + 0.14 * dry_mask + 0.08 * f2 + speck) * 255.0
-    scrub[:, :, 1] = (0.24 + 0.09 * (1.0 - dry_mask) + 0.10 * f2 + speck) * 255.0
-    scrub[:, :, 2] = (0.11 + 0.07 * dry_mask + 0.04 * f2 + speck) * 255.0
+    scrub[:, :, 0] = (pine_r * (1.0 - dry_mask) + earth_r * dry_mask) * 255.0
+    scrub[:, :, 1] = (pine_g * (1.0 - dry_mask) + earth_g * dry_mask) * 255.0
+    scrub[:, :, 2] = (pine_b * (1.0 - dry_mask) + earth_b * dry_mask) * 255.0
     Image.fromarray(scrub.clip(0, 255).astype(np.uint8), mode="RGB").save(TEX_DIR / "terrain_scrub_detail.png")
+
+    scrub_height = f1 * 0.35 + f2 * 0.38 + f3 * 0.15 + clumps * 0.12
+    Image.fromarray(_height_to_normal_rgb(scrub_height, strength=4.2, periodic=True), mode="RGB").save(
+        TEX_DIR / "terrain_scrub_normal.png"
+    )
 
     # 2. Rock Detail: Taurus karst limestone strata & fractured crags
     s_macro = _periodic_fbm(W, W, 6, 5, seed=414)
-    # Horizontal geological strata distorted by periodic fBm
-    yy = np.linspace(0.0, 2.0 * math.pi * 10.0, W, endpoint=False)[:, None]
-    strata = 0.5 + 0.5 * np.sin(yy + s_macro * 9.0)
+    s_mid = _periodic_fbm(W, W, 18, 4, seed=416)
+    karst_w = _worley_2d(W, W, 24, seed=417, periodic=True)
+    yy = np.linspace(0.0, 2.0 * math.pi * 8.0, W, endpoint=False)[:, None]
+    strata = 0.5 + 0.5 * np.sin(yy + s_macro * 7.5 + s_mid * 2.2)
     cracks = np.abs(_periodic_fbm(W, W, 16, 4, seed=415) - 0.5) * 2.0
-    crevice = np.clip(1.0 - cracks * 4.5, 0.0, 1.0)
-    r_tone = 0.44 + 0.24 * strata + 0.12 * s_macro - 0.22 * crevice + rng.normal(0.0, 0.025, (W, W))
-    rock = np.stack([r_tone * 1.04, r_tone * 1.00, r_tone * 0.94], axis=-1) * 255.0
+    crevice = np.clip(1.0 - cracks * 4.8, 0.0, 1.0)
+    r_tone = 0.45 + 0.21 * strata + 0.13 * s_macro + 0.07 * s_mid - 0.21 * crevice + rng.normal(0.0, 0.018, (W, W))
+    rock = np.stack([r_tone * 1.04, r_tone * 1.00, r_tone * 0.93], axis=-1) * 255.0
     Image.fromarray(rock.clip(0, 255).astype(np.uint8), mode="RGB").save(TEX_DIR / "terrain_rock_detail.png")
 
-    # 3. Urban Detail: coastal Mediterranean paving, blocks & road grid
-    u_noise = _periodic_fbm(W, W, 12, 4, seed=514)
+    rock_height = 0.38 * strata + 0.30 * s_macro + 0.18 * s_mid + 0.16 * karst_w - 0.32 * crevice
+    Image.fromarray(_height_to_normal_rgb(rock_height, strength=4.8, periodic=True), mode="RGB").save(
+        TEX_DIR / "terrain_rock_normal.png"
+    )
+
+    # 3. Urban Detail: natural Mediterranean stone paving & sandy coastal gravel aggregate (seamless)
+    u_macro = _periodic_fbm(W, W, 8, 4, seed=514)
+    u_fine = _periodic_fbm(W, W, 48, 3, seed=515)
+    gravel = _worley_2d(W, W, 64, seed=516, periodic=True)
+    # Soft natural flagstone joints (16x16 staggered blocks, subtle mortar shading without harsh lines)
+    yy_u, xx_u = np.mgrid[0:W, 0:W].astype(np.float32)
+    row_id = np.floor((yy_u / W) * 16.0)
+    u_x_shift = ((xx_u / W) * 16.0 + (row_id % 2.0) * 0.5) % 1.0
+    u_y_frac = ((yy_u / W) * 16.0) % 1.0
+    edge_d = np.minimum(np.minimum(u_x_shift, 1.0 - u_x_shift), np.minimum(u_y_frac, 1.0 - u_y_frac))
+    mortar = 1.0 - _np_smoothstep(0.055, 0.0, edge_d) * 0.14
+    stone_tone = (0.48 + 0.10 * u_macro + 0.06 * u_fine + 0.04 * gravel) * mortar
     urb = np.zeros((W, W, 3), dtype=np.float32)
-    urb[:, :, 0] = (0.48 + 0.12 * u_noise) * 255.0
-    urb[:, :, 1] = (0.46 + 0.11 * u_noise) * 255.0
-    urb[:, :, 2] = (0.42 + 0.10 * u_noise) * 255.0
-    # Tileable 8x8 road / courtyard paver grid
-    cell = W // 8
-    for g in range(0, W, cell):
-        urb[max(0, g - 6):min(W, g + 6), :, :] *= 0.72
-        urb[:, max(0, g - 6):min(W, g + 6), :] *= 0.72
-        urb[max(0, g - 1):min(W, g + 1), :, :] = 175.0
+    urb[:, :, 0] = (stone_tone * 1.04 + rng.normal(0.0, 0.014, (W, W))) * 255.0
+    urb[:, :, 1] = (stone_tone * 1.00 + rng.normal(0.0, 0.014, (W, W))) * 255.0
+    urb[:, :, 2] = (stone_tone * 0.92 + rng.normal(0.0, 0.014, (W, W))) * 255.0
     Image.fromarray(urb.clip(0, 255).astype(np.uint8), mode="RGB").save(TEX_DIR / "terrain_urban_detail.png")
-    print("Generated 3 seamless 1024x1024 terrain detail textures.")
+    print("Generated 3 seamless 1K terrain detail maps + terrain_rock_normal.png & terrain_scrub_normal.png.")
+
+
+def build_cloud_puff_atlas():
+    """
+    1024x1024 RGBA 2x2 grid of 4 distinct 512x512 Perlin-Worley eroded cauliflower cumulus puffs.
+      - R: dense soft cumulus billow profile (higher center/top, sheared fluff near base)
+      - G: baked illumination X normal (nx * 0.5 + 0.5) * 255
+      - B: baked dome vertical lighting gradient (darker cool underside -> bright cauliflower crown)
+      - A: high-frequency wispy silver-lining erosion mask (clean 0.0 before pixel radius 0.92)
+    """
+    SZ = 512
+    atlas = np.zeros((SZ * 2, SZ * 2, 4), dtype=np.uint8)
+    jj, ii = np.meshgrid(np.arange(SZ, dtype=np.float32), np.arange(SZ, dtype=np.float32))
+    x_ndc = (jj / float(SZ - 1)) * 2.0 - 1.0
+    y_up = 1.0 - (ii / float(SZ - 1)) * 2.0
+    r_circ = np.hypot(x_ndc, y_up)
+
+    # 4 distinct cumulus silhouettes: (grid_r, grid_c, seed, off_x, off_y, scale_x, scale_y, shear_y)
+    puff_specs = [
+        (0, 0, 1201,  0.00,  0.06, 0.96, 1.00, -0.46),  # Classic broad convective cumulus dome
+        (0, 1, 1202,  0.05,  0.09, 0.88, 1.06, -0.42),  # Towering cumulus congestus turret
+        (1, 0, 1203, -0.04,  0.02, 1.06, 0.88, -0.48),  # Wide sheared stratocumulus shelf
+        (1, 1, 1204,  0.02,  0.05, 0.94, 0.94, -0.40),  # Wind-sculpted asymmetric cumulus tuft
+    ]
+
+    for gr, gc, seed, ox, oy, sx, sy, shear_lvl in puff_specs:
+        fbm_warp_x = _periodic_fbm(SZ, SZ, 4, 4, seed=seed)
+        fbm_warp_y = _periodic_fbm(SZ, SZ, 4, 4, seed=seed + 11)
+        fbm_base = _periodic_fbm(SZ, SZ, 6, 4, seed=seed + 23)
+        fbm_wispy = _periodic_fbm(SZ, SZ, 16, 4, seed=seed + 37)
+
+        w_lo = _worley_2d(SZ, SZ, 4, seed=seed + 51, periodic=False)
+        w_mid = _worley_2d(SZ, SZ, 8, seed=seed + 61, periodic=False)
+        w_hi = _worley_2d(SZ, SZ, 16, seed=seed + 71, periodic=False)
+        billow_worley = 0.56 * w_lo + 0.30 * w_mid + 0.14 * w_hi
+
+        px = (x_ndc - ox) / sx + (fbm_warp_x - 0.5) * 0.22
+        py = (y_up - oy) / sy + (fbm_warp_y - 0.5) * 0.22
+        r_ellip = np.hypot(px, py)
+
+        # Cauliflower dome profile + sheared flat condensation base
+        dome = np.clip(1.0 - (r_ellip / 0.86) ** 2, 0.0, 1.0)
+        base_shear = _np_smoothstep(shear_lvl - 0.26, shear_lvl + 0.22, y_up + (fbm_base - 0.5) * 0.24)
+        top_bias = 0.80 + 0.32 * np.clip(y_up * 0.5 + 0.5, 0.0, 1.0)
+        perlin_worley = np.clip(dome * 0.68 + billow_worley * 0.58 + (fbm_base - 0.5) * 0.22 - 0.12, 0.0, 1.0)
+
+        # Radial edge kill reaching exactly 0.0 before pixel radius 0.92 (at r = 0.90)
+        radial_kill = _np_smoothstep(0.90, 0.56, r_circ)
+        r_density = np.where(
+            r_circ >= 0.90,
+            0.0,
+            np.clip(perlin_worley * base_shear * radial_kill * top_bias, 0.0, 1.0),
+        )
+
+        # Continuous dome + cauliflower billow surface height for baked illumination normals (never black near edge!)
+        surf_h = dome * 0.62 + billow_worley * 0.48 + fbm_wispy * 0.10
+        dh_dx = (np.roll(surf_h, -1, axis=1) - np.roll(surf_h, 1, axis=1)) * 12.0
+        dh_dy = (np.roll(surf_h, -1, axis=0) - np.roll(surf_h, 1, axis=0)) * 12.0
+        nx = np.clip(x_ndc * 0.72 - dh_dx, -2.5, 2.5)
+        ny = np.clip(y_up * 0.80 + 0.22 + dh_dy, -2.5, 2.5)
+        nz = np.sqrt(np.clip(1.0 - np.minimum(0.92, r_circ * r_circ), 0.08, 1.0))
+        inv_n = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz + 1e-6)
+        nx *= inv_n
+        ny *= inv_n
+
+        g_norm_x = np.clip(nx * 0.5 + 0.5, 0.0, 1.0)
+        b_vert_lit = np.clip(
+            (ny * 0.5 + 0.5) * 0.48
+            + (y_up * 0.5 + 0.5) * 0.34
+            + billow_worley * 0.24
+            - (1.0 - base_shear) * 0.18,
+            0.06, 1.0,
+        )
+
+        # High-frequency wispy silver-lining alpha erosion mask (strict 0.0 before r=0.92)
+        erode_hi = 0.52 * w_hi + 0.48 * fbm_wispy
+        alpha_raw = _np_smoothstep(0.08, 0.66, r_density * (0.68 + 0.68 * erode_hi)) * _np_smoothstep(0.90, 0.70, r_circ)
+        alpha = np.where(r_circ >= 0.90, 0.0, np.clip(alpha_raw, 0.0, 1.0))
+
+        tile = np.stack([r_density, g_norm_x, b_vert_lit, alpha], axis=-1) * 255.0
+        y0, y1 = gr * SZ, (gr + 1) * SZ
+        x0, x1 = gc * SZ, (gc + 1) * SZ
+        atlas[y0:y1, x0:x1, :] = np.clip(tile, 0.0, 255.0).astype(np.uint8)
+
+    Image.fromarray(atlas, mode="RGBA").save(TEX_DIR / "cloud_puff_atlas.png")
+    print("Generated 1024x1024 RGBA cloud_puff_atlas.png (2x2 Perlin-Worley cumulus grid).")
+
+
+def build_cloud_layer_noise():
+    """
+    1024x1024 RGBA seamless periodic cloud layer noise:
+      - R: Perlin-Worley seamless FBM coverage density
+      - G: directional shifted density sample for single-fetch self-shadow
+      - B: finer high-frequency wispy FBM octave
+      - A: 255
+    """
+    W = 1024
+    fbm_base = _periodic_fbm(W, W, 6, 5, seed=620)
+    w_lo = _worley_2d(W, W, 6, seed=621, periodic=True)
+    w_hi = _worley_2d(W, W, 14, seed=623, periodic=True)
+    worley_mix = 0.65 * w_lo + 0.35 * w_hi
+    # Perlin-Worley seamless cloud coverage density
+    cov = np.clip(fbm_base * 0.62 + worley_mix * 0.44 - 0.08, 0.0, 1.0)
+    cov_shift = np.roll(cov, shift=(-22, -16), axis=(0, 1))
+    wispy_hi = _periodic_fbm(W, W, 24, 4, seed=622)
+    alpha = np.ones((W, W), dtype=np.float32)
+
+    rgba = np.stack([cov, cov_shift, wispy_hi, alpha], axis=-1) * 255.0
+    Image.fromarray(np.clip(rgba, 0.0, 255.0).astype(np.uint8), mode="RGBA").save(TEX_DIR / "cloud_layer_noise.png")
+    print("Generated 1024x1024 RGBA seamless cloud_layer_noise.png.")
+
+
+def build_noise_1k():
+    """
+    1024x1024 RGBA seamless periodic noise_1k.png:
+      - R: 4-octave smooth FBM
+      - G: higher-frequency 3-octave FBM
+      - B: stratified rock FBM
+      - A: fine noise grain
+    """
+    W = 1024
+    r_fbm = _periodic_fbm(W, W, 6, 4, seed=801)
+    g_fbm = _periodic_fbm(W, W, 24, 3, seed=802)
+    strata_warp = _periodic_fbm(W, W, 8, 4, seed=803)
+    yy = np.linspace(0.0, 2.0 * math.pi * 12.0, W, endpoint=False)[:, None]
+    b_strata = np.clip(0.5 + 0.5 * np.sin(yy + strata_warp * 8.0) * 0.72 + (strata_warp - 0.5) * 0.45, 0.0, 1.0)
+    a_grain = np.clip(_periodic_fbm(W, W, 96, 3, seed=804) * 0.70 + _periodic_fbm(W, W, 192, 1, seed=805) * 0.30, 0.0, 1.0)
+
+    rgba = np.stack([r_fbm, g_fbm, b_strata, a_grain], axis=-1) * 255.0
+    Image.fromarray(np.clip(rgba, 0.0, 255.0).astype(np.uint8), mode="RGBA").save(TEX_DIR / "noise_1k.png")
+    print("Generated 1024x1024 RGBA seamless noise_1k.png.")
 
 
 def build_building_facade_atlas():
     """
     2048x2048 Mediterranean Building Facade Atlas:
-      - Top-Left  (u=0.0..0.5, v=0.5..1.0): Villa/Apartment warm stucco, shutters, balconies, lit/unlit windows
-      - Top-Right (u=0.5..1.0, v=0.5..1.0): Resort Hotel travertine slabs, turquoise curtain glass & balconies
-      - Bot-Left  (u=0.0..0.5, v=0.0..0.5): Storefronts, cafe awnings & limestone plinth base
-      - Bot-Right (u=0.5..1.0, v=0.25..0.5): Terracotta barrel roof tiles
-      - Bot-Right (u=0.5..1.0, v=0.0..0.25): Mosque limestone ashlar & lead dome tiles
+      - Top-Left  (u=0.0..0.5, v=0.5..1.0): Villa/Apartment warm cream & travertine stucco courses, dark-tinted mullions/curtains
+      - Top-Right (u=0.5..1.0, v=0.5..1.0): Resort Hotel travertine slabs, dark architectural glass & curtain drapes
+      - Bot-Left  (u=0.0..0.5, v=0.0..0.5): Storefronts, muted awnings & ashlar limestone plinth base
+      - Bot-Right Upper (u=0.5..1.0, v=0.25..0.5): 3 distinct weathered Mediterranean terracotta & stone-terrace roof tile zones
+      - Bot-Right Lower (u=0.5..1.0, v=0.0..0.25): Mosque limestone ashlar & weathered lead dome tiles
     """
     W = 2048
     rng = np.random.default_rng(777)
-    stucco = rng.normal(0.0, 4.5, (W, W, 1)).repeat(3, axis=2).astype(np.float32)
-    base = np.full((W, W, 3), 226.0, dtype=np.float32) + stucco
+    stucco = rng.normal(0.0, 4.0, (W, W, 1)).repeat(3, axis=2).astype(np.float32)
+    base = np.full((W, W, 3), 220.0, dtype=np.float32) + stucco
     img = Image.fromarray(base.clip(0, 255).astype(np.uint8), mode="RGB")
     d = ImageDraw.Draw(img)
 
-    # 1. Top-Left (px=0..1024, py=0..1024): Whitewashed Villa & Apartment Facades (4 floors x 5 bays)
-    d.rectangle([0, 0, 1024, 1024], fill=(230, 222, 208))
+    # 1. Top-Left (px=0..1024, py=0..1024): Warm Cream & Travertine Stucco Courses + Dark-Tinted Window Mullions/Curtains
+    d.rectangle([0, 0, 1024, 1024], fill=(224, 214, 198))
+    for sy in range(0, 1024, 62):
+        d.line([(0, sy), (1024, sy)], fill=(208, 198, 182), width=2)
     for fl in range(4):
         y_top = 48 + fl * 248
-        d.rectangle([0, y_top + 206, 1024, y_top + 220], fill=(204, 194, 178))
+        d.rectangle([0, y_top + 204, 1024, y_top + 220], fill=(198, 188, 172))
+        d.rectangle([0, y_top + 220, 1024, y_top + 226], fill=(168, 158, 144))
         for bay in range(5):
             x0 = 36 + bay * 196
-            is_lit = ((fl * 5 + bay * 3) % 7) in (1, 4)
-            glass_col = (198, 166, 114) if is_lit else (38, 56, 74)
-            d.rectangle([x0 - 16, y_top, x0 + 144, y_top + 142], fill=(162, 148, 130))
-            d.rectangle([x0, y_top + 8, x0 + 128, y_top + 134], fill=(238, 235, 228))
-            d.rectangle([x0 + 8, y_top + 16, x0 + 60, y_top + 126], fill=glass_col)
-            d.rectangle([x0 + 68, y_top + 16, x0 + 120, y_top + 126], fill=glass_col)
+            is_lit = ((fl * 5 + bay * 3) % 9) == 2
+            glass_col = (138, 114, 78) if is_lit else (24, 34, 44)
+            curtain_col = (116, 108, 96) if ((fl + bay) % 2 == 0) else (62, 68, 74)
+            # Recessed travertine sill & shadow reveal
+            d.rectangle([x0 - 16, y_top, x0 + 144, y_top + 142], fill=(142, 132, 118))
+            d.rectangle([x0, y_top + 8, x0 + 128, y_top + 134], fill=(214, 206, 192), outline=(88, 82, 74), width=3)
+            # Dark bronze-anodized mullions & interior curtain fold
+            d.rectangle([x0 + 8, y_top + 16, x0 + 60, y_top + 126], fill=glass_col, outline=(46, 50, 56), width=3)
+            d.rectangle([x0 + 68, y_top + 16, x0 + 120, y_top + 126], fill=glass_col, outline=(46, 50, 56), width=3)
+            if not is_lit:
+                d.rectangle([x0 + 11, y_top + 19, x0 + 30, y_top + 123], fill=curtain_col)
+                d.rectangle([x0 + 98, y_top + 19, x0 + 117, y_top + 123], fill=curtain_col)
+            d.line([(x0 + 8, y_top + 68), (x0 + 120, y_top + 68)], fill=(46, 50, 56), width=3)
             if fl > 0 and (bay % 2 == 0):
-                d.rectangle([x0 - 14, y_top + 128, x0 + 142, y_top + 196], fill=(208, 200, 188), outline=(142, 135, 124), width=3)
+                d.rectangle([x0 - 14, y_top + 128, x0 + 142, y_top + 196], fill=(196, 188, 174), outline=(132, 124, 114), width=3)
                 for rx in range(x0 - 6, x0 + 138, 14):
-                    d.line([(rx, y_top + 134), (rx, y_top + 192)], fill=(54, 58, 64), width=3)
+                    d.line([(rx, y_top + 134), (rx, y_top + 192)], fill=(46, 50, 56), width=3)
 
-    # 2. Top-Right (px=1024..2048, py=0..1024): Resort Hotel Curtain Wall + Balcony Slabs
-    d.rectangle([1024, 0, 2048, 1024], fill=(224, 218, 206))
+    # 2. Top-Right (px=1024..2048, py=0..1024): Resort Hotel Travertine Slabs, Dark-Tinted Curtain Glass & Drapes
+    d.rectangle([1024, 0, 2048, 1024], fill=(216, 207, 192))
+    for sy in range(0, 1024, 51):
+        d.line([(1024, sy), (2048, sy)], fill=(194, 185, 170), width=2)
     for fl in range(5):
         y0 = 16 + fl * 202
-        d.rectangle([1024, y0 + 146, 2048, y0 + 194], fill=(232, 228, 218))
-        d.rectangle([1024, y0 + 120, 2048, y0 + 146], fill=(86, 130, 148))
+        d.rectangle([1024, y0 + 146, 2048, y0 + 194], fill=(220, 212, 198))
+        d.rectangle([1024, y0 + 120, 2048, y0 + 146], fill=(92, 98, 104))
         for bay in range(6):
             bx = 1044 + bay * 164
-            is_lit = ((fl * 7 + bay * 5) % 6) in (2, 5)
-            win_c = (204, 170, 118) if is_lit else (36, 78, 102)
-            d.rectangle([bx, y0 + 10, bx + 142, y0 + 118], fill=win_c, outline=(214, 208, 198), width=4)
-            d.line([(bx + 71, y0 + 10), (bx + 71, y0 + 118)], fill=(214, 208, 198), width=3)
+            is_lit = ((fl * 7 + bay * 5) % 8) == 3
+            win_c = (146, 120, 82) if is_lit else (24, 36, 46)
+            drape_c = (128, 120, 106) if (bay % 2 == 0) else (78, 82, 86)
+            d.rectangle([bx, y0 + 10, bx + 142, y0 + 118], fill=win_c, outline=(52, 56, 62), width=4)
+            if not is_lit:
+                d.rectangle([bx + 5, y0 + 14, bx + 36, y0 + 114], fill=drape_c)
+                d.rectangle([bx + 106, y0 + 14, bx + 137, y0 + 114], fill=drape_c)
+            d.line([(bx + 71, y0 + 10), (bx + 71, y0 + 118)], fill=(52, 56, 62), width=4)
+            d.line([(bx, y0 + 56), (bx + 142, y0 + 56)], fill=(52, 56, 62), width=3)
         for px in [1024, 1528, 2024]:
-            d.rectangle([px, y0, px + 24, y0 + 202], fill=(212, 204, 190))
+            d.rectangle([px, y0, px + 24, y0 + 202], fill=(202, 192, 176))
 
-    # 3. Bottom-Left (px=0..1024, py=1024..2048): Storefronts (top) & Limestone Plinth (bottom)
-    d.rectangle([0, 1024, 1024, 1600], fill=(220, 210, 192))
+    # 3. Bottom-Left (px=0..1024, py=1024..2048): Storefronts (top) & Travertine Plinth (bottom)
+    d.rectangle([0, 1024, 1024, 1600], fill=(214, 204, 188))
     for shop in range(4):
         sx = 28 + shop * 246
-        d.rectangle([sx, 1140, sx + 218, 1520], fill=(186, 152, 102) if shop % 2 == 0 else (46, 64, 80),
-                    outline=(72, 62, 54), width=8)
+        d.rectangle([sx, 1140, sx + 218, 1520], fill=(136, 114, 82) if shop % 2 == 0 else (28, 38, 48),
+                    outline=(54, 50, 46), width=8)
+        d.line([(sx + 109, 1140), (sx + 109, 1520)], fill=(54, 50, 46), width=5)
         for st_i in range(8):
-            col_a = (154, 62, 48) if (st_i % 2 == 0) else (232, 226, 214)
+            col_a = (132, 74, 58) if (st_i % 2 == 0) else (218, 210, 196)
             ax0 = sx - 8 + st_i * 29
             d.rectangle([ax0, 1068, ax0 + 29, 1142], fill=col_a)
-        d.rectangle([sx - 8, 1142, sx + 224, 1152], fill=(88, 44, 34))
+        d.rectangle([sx - 8, 1142, sx + 224, 1152], fill=(78, 46, 38))
 
-    # Limestone / Travertine Foundation Skirt Zone (py=1600..2048)
-    d.rectangle([0, 1600, 1024, 2048], fill=(164, 154, 138))
+    # Travertine / Limestone Foundation Skirt Zone (py=1600..2048) with mortar joint variation
+    d.rectangle([0, 1600, 1024, 2048], fill=(166, 156, 140))
     for row_i, ry in enumerate(range(1600, 2048, 56)):
-        d.line([(0, ry), (1024, ry)], fill=(120, 112, 100), width=4)
         off = 64 if (row_i % 2 == 1) else 0
+        for rx in range(0, 1024, 128):
+            bx0 = (rx + off) % 1024
+            tone = int(rng.integers(-11, 12))
+            bcol = (166 + tone, 156 + tone, 140 + tone)
+            d.rectangle([bx0 + 2, ry + 2, min(1024, bx0 + 125), min(2048, ry + 53)], fill=bcol)
+        d.line([(0, ry), (1024, ry)], fill=(116, 108, 96), width=4)
         for rx in range(off, 1024, 128):
-            d.line([(rx, ry), (rx, ry + 56)], fill=(124, 116, 104), width=3)
+            d.line([(rx, ry), (rx, ry + 56)], fill=(120, 112, 100), width=3)
 
-    # 4. Bottom-Right Upper (px=1024..2048, py=1024..1536): Natural Weathered Mediterranean Clay Roof Tiles (~0.52, 0.27, 0.19)
-    d.rectangle([1024, 1024, 2048, 1536], fill=(132, 69, 48))
-    for row_i, ry in enumerate(range(1024, 1536, 32)):
-        d.line([(1024, ry), (2048, ry)], fill=(86, 42, 30), width=4)
-        for tx in range(1024, 2048, 32):
-            shade = int(rng.integers(-14, 14))
-            col_t = (max(60, min(175, 132 + shade)), max(35, min(105, 69 + shade // 2)), max(25, min(85, 48 + shade // 3)))
-            d.rectangle([tx + 2, ry + 3, tx + 29, ry + 28], fill=col_t)
-            d.line([(tx, ry), (tx, ry + 32)], fill=(78, 38, 26), width=3)
+    # 4. Bottom-Right Upper (px=1024..2048, py=1024..1536): 3 Distinct Weathered Mediterranean Roof Tile Zones
+    # Zone A (px=1024..1365, u=0.50..0.666): Sun-bleached barrel clay terracotta tiles
+    d.rectangle([1024, 1024, 1365, 1536], fill=(144, 84, 60))
+    for ry in range(1024, 1536, 32):
+        d.line([(1024, ry), (1365, ry)], fill=(96, 52, 36), width=4)
+        for tx in range(1024, 1365, 28):
+            sh = int(rng.integers(-14, 15))
+            d.rectangle([tx + 2, ry + 3, min(1364, tx + 24), ry + 28],
+                        fill=(max(80, min(182, 146 + sh)), max(48, min(115, 86 + sh // 2)), max(34, min(88, 60 + sh // 3))))
+            d.line([(tx, ry), (tx, ry + 32)], fill=(88, 46, 32), width=3)
+
+    # Zone B (px=1365..1706, u=0.666..0.833): Aged russet-umber weathered terracotta tiles
+    d.rectangle([1365, 1024, 1706, 1536], fill=(114, 62, 46))
+    for ry in range(1024, 1536, 32):
+        d.line([(1365, ry), (1706, ry)], fill=(72, 38, 28), width=4)
+        for tx in range(1365, 1706, 28):
+            sh = int(rng.integers(-14, 14))
+            d.rectangle([tx + 2, ry + 3, min(1705, tx + 24), ry + 28],
+                        fill=(max(62, min(150, 114 + sh)), max(34, min(92, 62 + sh // 2)), max(24, min(72, 46 + sh // 3))))
+            d.line([(tx, ry), (tx, ry + 32)], fill=(68, 36, 26), width=3)
+
+    # Zone C (px=1706..2048, u=0.833..1.00): Mediterranean limestone stone-terrace roof tiles
+    d.rectangle([1706, 1024, 2048, 1536], fill=(176, 168, 152))
+    for row_i, ry in enumerate(range(1024, 1536, 48)):
+        off = 32 if (row_i % 2 == 1) else 0
+        for tx in range(1706, 2048, 64):
+            sh = int(rng.integers(-12, 13))
+            d.rectangle([tx + 2, ry + 2, min(2047, tx + 61), min(1535, ry + 45)],
+                        fill=(176 + sh, 168 + sh, 152 + sh))
+        d.line([(1706, ry), (2048, ry)], fill=(134, 126, 112), width=3)
+        for tx in range(1706 + off, 2048, 64):
+            d.line([(tx, ry), (tx, ry + 48)], fill=(134, 126, 112), width=3)
 
     # 5. Bottom-Right Lower (px=1024..2048, py=1536..2048): Mosque Limestone Ashlar + Dome Lead
-    # Left half: carved cream Antalya limestone + arched window
-    d.rectangle([1024, 1536, 1536, 2048], fill=(224, 214, 194))
+    d.rectangle([1024, 1536, 1536, 2048], fill=(220, 210, 190))
     for ry in range(1536, 2048, 64):
-        d.line([(1024, ry), (1536, ry)], fill=(188, 178, 158), width=3)
+        d.line([(1024, ry), (1536, ry)], fill=(182, 172, 152), width=3)
+        for rx in range(1024 + (32 if ((ry // 64) % 2) else 0), 1536, 96):
+            d.line([(rx, ry), (rx, ry + 64)], fill=(184, 174, 154), width=2)
     for ax in [1140, 1340]:
-        d.pieslice([ax, 1620, ax + 96, 1716], 180, 360, fill=(42, 62, 82))
-        d.rectangle([ax, 1668, ax + 96, 1840], fill=(42, 62, 82), outline=(182, 170, 150), width=4)
+        d.pieslice([ax, 1620, ax + 96, 1716], 180, 360, fill=(32, 46, 62))
+        d.rectangle([ax, 1668, ax + 96, 1840], fill=(32, 46, 62), outline=(176, 166, 146), width=4)
     # Right half: weathered lead/zinc mosque dome panels
-    d.rectangle([1536, 1536, 2048, 2048], fill=(104, 114, 124))
+    d.rectangle([1536, 1536, 2048, 2048], fill=(104, 112, 120))
     for rx in range(1536, 2048, 48):
-        d.line([(rx, 1536), (rx, 2048)], fill=(74, 82, 92), width=4)
-        d.line([(rx + 3, 1536), (rx + 3, 2048)], fill=(134, 144, 154), width=2)
+        d.line([(rx, 1536), (rx, 2048)], fill=(72, 80, 88), width=4)
+        d.line([(rx + 3, 1536), (rx + 3, 2048)], fill=(132, 140, 148), width=2)
 
-    # Multiply organic Mediterranean plaster & grime variation back over building atlas
-    tex_noise = (_periodic_fbm(W, W, 24, 4, seed=778) - 0.5) * 26.0 + rng.normal(0.0, 4.0, (W, W))
+    # Multiply subtle organic plaster, mortar & weathering variation across entire building atlas
+    tex_noise = (_periodic_fbm(W, W, 24, 4, seed=778) - 0.5) * 24.0 + rng.normal(0.0, 3.5, (W, W))
     atlas_arr = np.asarray(img, dtype=np.float32) + tex_noise[:, :, None]
     Image.fromarray(atlas_arr.clip(0, 255).astype(np.uint8), mode="RGB").save(TEX_DIR / "building_facade_atlas.png")
-    print("Generated 2K Mediterranean building_facade_atlas.png.")
+    print("Generated 2K Mediterranean building_facade_atlas.png (cream/travertine stucco, dark mullions & 3 roof zones).")
 
 
 def build_tcg_anadolu_deck():
@@ -754,6 +1077,9 @@ if __name__ == "__main__":
     build_kaan_textures()
     build_cockpit_interior_textures()
     build_terrain_detail_maps()
+    build_cloud_puff_atlas()
+    build_cloud_layer_noise()
+    build_noise_1k()
     build_building_facade_atlas()
     build_tcg_anadolu_deck()
     build_airbase_runway()

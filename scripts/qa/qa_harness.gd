@@ -5,7 +5,15 @@ const QA_DIR := "res://screenshots/qa/"
 
 
 func run_full_qa(world: WorldController) -> void:
-	print("=== V3 FULL 16-SHOT GPU QA & AUTONOMOUS TEST PILOT START ===")
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+		DisplayServer.window_set_size(Vector2i(1920, 1080))
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	if "--profile-passes" in OS.get_cmdline_user_args():
+		await _run_render_profile(world)
+		get_tree().quit(0)
+		return
+	print("=== V4 FULL 16-SHOT GPU QA & AUTONOMOUS TEST PILOT START ===")
 	var kaan := world.kaan
 	var cam := world.camera
 	kaan.bot_override = true
@@ -242,15 +250,29 @@ func run_full_qa(world: WorldController) -> void:
 		var dt_ms := float(Time.get_ticks_usec() - t0) / 1000.0
 		max_switch_ms = maxf(max_switch_ms, dt_ms)
 
+	var vp_rid := get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(vp_rid, true)
 	world.apply_scenario(GameState.Scenario.FREE_FLIGHT_AIR)
 	cam.set_mode(AircraftCamera.Mode.CHASE)
+	await _step_frames(15)
 	var t_fps0 := Time.get_ticks_usec()
-	await _step_frames(90)
-	var fps := 90.0 / (float(Time.get_ticks_usec() - t_fps0) / 1_000_000.0)
+	var render_frames := 0
+	var gpu_ms_sum := 0.0
+	while (Time.get_ticks_usec() - t_fps0) < 1_500_000:
+		await get_tree().process_frame
+		render_frames += 1
+		gpu_ms_sum += RenderingServer.viewport_get_measured_render_time_gpu(vp_rid)
+	var wall_fps := float(render_frames) / maxf(0.001, float(Time.get_ticks_usec() - t_fps0) / 1_000_000.0)
+	var gpu_ms := gpu_ms_sum / float(maxi(1, render_frames))
+	var gpu_fps := 1000.0 / maxf(0.1, gpu_ms)
 	var mem_mb := float(OS.get_static_memory_usage()) / (1024.0 * 1024.0)
-	print("QA Metrics -> FPS: %.1f | Max Cam Switch: %.1f ms | Static RAM: %.1f MB" % [fps, max_switch_ms, mem_mb])
-	if fps < 45.0:
-		failures.append("FPS %.1f < 45.0" % fps)
+	print("QA Metrics -> Wall FPS: %.1f | GPU: %.2f ms (%.0f GPU FPS) | Max Cam Switch: %.1f ms | Static RAM: %.1f MB" % [
+		wall_fps, gpu_ms, gpu_fps, max_switch_ms, mem_mb
+	])
+	if wall_fps < 56.0:
+		failures.append("Wall FPS %.1f < 56.0" % wall_fps)
+	if gpu_ms > 12.5:
+		failures.append("GPU frame time %.2f ms > 12.5 ms" % gpu_ms)
 
 	# === ZERO-DRIFT HANDS-OFF MOUSE-AIM STABILITY TEST (3.0 seconds = 180 frames) ===
 	world.apply_scenario(GameState.Scenario.FREE_FLIGHT_AIR)
@@ -271,7 +293,41 @@ func run_full_qa(world: WorldController) -> void:
 	if not zero_drift_ok:
 		failures.append("Zero-Drift test failed (roll=%.2f hdg=%.2f vsi=%.2f)" % [drift_roll, drift_hdg, drift_vsi])
 
-	# === CLUMSY BOT HIGH-G + G-LOC RECOVERY + ENGINE RESTART ===
+	# === BANK-HOLD ZERO-AUTO-LEVEL TEST (MOUSE_AIM + KEYBOARD_DIRECT) ===
+	world.apply_scenario(GameState.Scenario.FREE_FLIGHT_AIR)
+	cam.set_mode(AircraftCamera.Mode.CHASE)
+	GameState.set_control_mode(GameState.ControlMode.MOUSE_AIM)
+	kaan.bot_override = true
+	kaan.bot_throttle = 0.85
+	kaan.bot_pitch = 0.0
+	kaan.bot_roll = 0.65
+	for _b in range(55):
+		await get_tree().physics_frame
+		if absf(float(kaan.get_flight_telemetry()["roll_deg"])) >= 42.0:
+			break
+	kaan.bot_roll = 0.0
+	kaan.bot_override = false
+	var roll_after_bank_ma := absf(float(kaan.get_flight_telemetry()["roll_deg"]))
+	await _step_frames(150)
+	var roll_held_ma := absf(float(kaan.get_flight_telemetry()["roll_deg"]))
+	var bank_ma_ok: bool = roll_after_bank_ma >= 20.0 and roll_held_ma >= 28.0
+	print("Bank-Hold MOUSE_AIM -> Initial=%.1f deg -> After 2.5s Hands-Off=%.1f deg | PASS=%s" % [
+		roll_after_bank_ma, roll_held_ma, str(bank_ma_ok)
+	])
+	if not bank_ma_ok:
+		failures.append("Bank-hold MOUSE_AIM failed (init=%.1f held=%.1f)" % [roll_after_bank_ma, roll_held_ma])
+
+	GameState.set_control_mode(GameState.ControlMode.KEYBOARD_DIRECT)
+	await _step_frames(150)
+	var roll_held_kb := absf(float(kaan.get_flight_telemetry()["roll_deg"]))
+	var bank_kb_ok: bool = roll_held_kb >= 28.0
+	print("Bank-Hold KEYBOARD_DIRECT -> After 2.5s Hands-Off=%.1f deg | PASS=%s" % [
+		roll_held_kb, str(bank_kb_ok)
+	])
+	if not bank_kb_ok:
+		failures.append("Bank-hold KEYBOARD_DIRECT failed (held=%.1f)" % roll_held_kb)
+
+	# === HIGH-G TURN VERIFICATION (G-LOC COMPLETELY REMOVED) ===
 	kaan.bot_override = true
 	kaan.bot_throttle = 1.20
 	kaan.bot_roll = 0.85
@@ -284,13 +340,12 @@ func run_full_qa(world: WorldController) -> void:
 		peak_bo = maxf(peak_bo, kaan.g_blackout)
 	kaan.bot_pitch = 0.0
 	kaan.bot_roll = 0.0
-	await _step_frames(95)
-	var gloc_ok: bool = peak_g >= 8.0 and kaan.g_blackout < 0.25
-	print("Clumsy Bot High-G -> Peak G=%.2f | Peak Blackout=%.2f | Recovered Blackout=%.2f | PASS=%s" % [
-		peak_g, peak_bo, kaan.g_blackout, str(gloc_ok)
+	var gloc_ok: bool = peak_g >= 8.0 and peak_bo == 0.0 and kaan.g_blackout == 0.0 and kaan.g_redout == 0.0
+	print("High-G No-GLOC -> Peak G=%.2f | Peak Blackout=%.2f | Redout=%.2f | PASS=%s" % [
+		peak_g, peak_bo, kaan.g_redout, str(gloc_ok)
 	])
 	if not gloc_ok:
-		failures.append("High-G/recovery check failed (Peak G=%.2f, RecBO=%.2f)" % [peak_g, kaan.g_blackout])
+		failures.append("G-LOC removal check failed (Peak G=%.2f, PeakBO=%.2f)" % [peak_g, peak_bo])
 
 	kaan.engine_on = false
 	await _step_frames(45)
@@ -356,32 +411,43 @@ func run_full_qa(world: WorldController) -> void:
 	if not failures.is_empty():
 		for f in failures:
 			push_error("QA FAILURE: " + f)
-		print("=== V3 QA FINISHED WITH %d FAILURE(S) ===" % failures.size())
+		print("=== V4 QA FINISHED WITH %d FAILURE(S) ===" % failures.size())
 		get_tree().quit(1)
 		return
 
-	print("=== V3 FULL 16-SHOT GPU QA PASSED ALL CHECKS ===")
+	print("=== V4 FULL 16-SHOT GPU QA PASSED ALL CHECKS ===")
 	get_tree().quit(0)
 
 
 func run_endurance_qa(world: WorldController) -> void:
-	print("=== V3 AUTONOMOUS ENDURANCE PLAYTEST START ===")
+	print("=== V4 AUTONOMOUS ENDURANCE PLAYTEST START ===")
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+		DisplayServer.window_set_size(Vector2i(1920, 1080))
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	var kaan := world.kaan
 	var cam := world.camera
 	kaan.bot_override = true
 
+	var vp_rid_end := get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(vp_rid_end, true)
 	var min_fps: float = 999.0
 	var fps_samples: Array[float] = []
+	var gpu_samples: Array[float] = []
 	var max_cloud_imm: float = 0.0
 	var crashed_unexpected: bool = false
 	var start_kills: int = GameState.score_kills
 
-	var check_frame := func(t_prev_us: int, count: int) -> int:
+	var check_frame := func(t_prev_us: int, pf_prev: int) -> Array:
 		var dt_s: float = float(Time.get_ticks_usec() - t_prev_us) / 1_000_000.0
-		if dt_s > 0.05:
-			var f: float = float(count) / dt_s
-			fps_samples.append(f)
-		return Time.get_ticks_usec()
+		var pf_now: int = int(Engine.get_process_frames())
+		var df: int = pf_now - pf_prev
+		if dt_s > 0.05 and df > 0:
+			fps_samples.append(float(df) / dt_s)
+		var g_ms: float = RenderingServer.viewport_get_measured_render_time_gpu(vp_rid_end)
+		if g_ms > 0.05:
+			gpu_samples.append(g_ms)
+		return [Time.get_ticks_usec(), pf_now]
 
 	# Stage 1: Dawn Sarıyar Runway Full-AB Takeoff -> Climb above 65m
 	world.apply_scenario(GameState.Scenario.RUNWAY_TAKEOFF)
@@ -391,7 +457,9 @@ func run_endurance_qa(world: WorldController) -> void:
 	kaan.engine_rpm = 1.20
 	kaan.bot_pitch = 0.0
 	kaan.bot_roll = 0.0
+	await _step_frames(4)
 	var t_tick: int = Time.get_ticks_usec()
+	var pf_tick: int = int(Engine.get_process_frames())
 	for i in range(600):
 		await get_tree().physics_frame
 		if kaan.tas_mps >= 74.0:
@@ -401,8 +469,13 @@ func run_endurance_qa(world: WorldController) -> void:
 			kaan.flaps_down = false
 		if kaan._crashed:
 			crashed_unexpected = true
-		if (i + 1) % 120 == 0:
-			t_tick = check_frame.call(t_tick, 120)
+		if i == 24:
+			t_tick = Time.get_ticks_usec()
+			pf_tick = int(Engine.get_process_frames())
+		elif (i + 1) % 120 == 0:
+			var res_cf: Array = check_frame.call(t_tick, pf_tick)
+			t_tick = int(res_cf[0])
+			pf_tick = int(res_cf[1])
 	var takeoff_agl: float = kaan.alt_agl_m
 
 	# Stage 2: Supersonic Cruise Through 3D Cumulus Clouds
@@ -416,14 +489,21 @@ func run_endurance_qa(world: WorldController) -> void:
 	kaan.bot_throttle = 1.05
 	kaan.bot_pitch = 0.0
 	kaan.bot_roll = 0.0
+	await _step_frames(4)
 	t_tick = Time.get_ticks_usec()
+	pf_tick = int(Engine.get_process_frames())
 	for i in range(240):
 		await get_tree().physics_frame
 		max_cloud_imm = maxf(max_cloud_imm, GameState.cloud_immersion)
 		if kaan._crashed:
 			crashed_unexpected = true
-		if (i + 1) % 120 == 0:
-			t_tick = check_frame.call(t_tick, 120)
+		if i == 18:
+			t_tick = Time.get_ticks_usec()
+			pf_tick = int(Engine.get_process_frames())
+		elif (i + 1) % 120 == 0:
+			var res_cf2: Array = check_frame.call(t_tick, pf_tick)
+			t_tick = int(res_cf2[0])
+			pf_tick = int(res_cf2[1])
 
 	# Stage 3: Dogfight Intercept (2 Aggressor kills + Flare Spoof)
 	world.apply_scenario(GameState.Scenario.DOGFIGHT_INTERCEPT)
@@ -474,13 +554,20 @@ func run_endurance_qa(world: WorldController) -> void:
 	kaan.bot_throttle = 1.05
 	kaan.bot_pitch = 0.0
 	kaan.bot_roll = 0.0
+	await _step_frames(4)
 	t_tick = Time.get_ticks_usec()
+	pf_tick = int(Engine.get_process_frames())
 	for i in range(240):
 		await get_tree().physics_frame
 		if kaan._crashed:
 			crashed_unexpected = true
-		if (i + 1) % 120 == 0:
-			t_tick = check_frame.call(t_tick, 120)
+		if i == 18:
+			t_tick = Time.get_ticks_usec()
+			pf_tick = int(Engine.get_process_frames())
+		elif (i + 1) % 120 == 0:
+			var res_cf4: Array = check_frame.call(t_tick, pf_tick)
+			t_tick = int(res_cf4[0])
+			pf_tick = int(res_cf4[1])
 
 	# Stage 5: Aligned ILS Carrier Arrested Landing + Dusk/Night Check
 	world.apply_scenario(GameState.Scenario.CARRIER_APPROACH)
@@ -529,11 +616,20 @@ func run_endurance_qa(world: WorldController) -> void:
 		avg_fps = 60.0
 		min_fps = 60.0
 
+	var avg_gpu_ms: float = 0.0
+	if not gpu_samples.is_empty():
+		for gv in gpu_samples:
+			avg_gpu_ms += gv
+		avg_gpu_ms /= float(gpu_samples.size())
+	else:
+		avg_gpu_ms = 10.0
+
 	var kills: int = GameState.score_kills - start_kills
 	var carrier_score: int = int(GameState.last_landing_grade.get("score", 0))
 	var report := {
 		"min_fps": snappedf(min_fps, 0.1),
 		"avg_fps": snappedf(avg_fps, 0.1),
+		"avg_gpu_ms": snappedf(avg_gpu_ms, 0.01),
 		"takeoff_agl_m": snappedf(takeoff_agl, 0.1),
 		"max_cloud_immersion": snappedf(max_cloud_imm, 0.01),
 		"kills": kills,
@@ -549,12 +645,12 @@ func run_endurance_qa(world: WorldController) -> void:
 		f.close()
 
 	print("Endurance Report -> ", JSON.stringify(report))
-	var all_ok: bool = (not crashed_unexpected) and zero_drift_pass and takeoff_agl >= 65.0 and kills >= 2 and spoofed_ok and carrier_score >= 80 and min_fps >= 42.0
+	var all_ok: bool = (not crashed_unexpected) and zero_drift_pass and takeoff_agl >= 65.0 and kills >= 2 and spoofed_ok and carrier_score >= 80 and avg_fps >= 56.0 and min_fps >= 52.0 and avg_gpu_ms <= 13.5
 	if not all_ok:
 		push_error("Endurance playtest assertions failed!")
 		get_tree().quit(1)
 		return
-	print("=== V3 AUTONOMOUS ENDURANCE PLAYTEST PASSED ===")
+	print("=== V4 AUTONOMOUS ENDURANCE PLAYTEST PASSED ===")
 	get_tree().quit(0)
 
 
@@ -569,3 +665,85 @@ func _save_shot(filename: String) -> void:
 	if img:
 		img.save_png(QA_DIR + filename)
 		print("Saved QA screenshot: ", filename)
+
+
+func _run_render_profile(world: WorldController) -> void:
+	print("=== V4 STATIONARY CUMULATIVE GPU/CPU PROFILE ===")
+	var vp_rid := get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(vp_rid, true)
+	world.apply_scenario(GameState.Scenario.FREE_FLIGHT_AIR)
+	world.kaan.freeze = true
+	world.kaan.bot_override = true
+	world.camera.set_mode(AircraftCamera.Mode.CHASE)
+	await _step_frames(15)
+
+	var env_n := world.atmosphere.world_env
+	var ocean := world.terrain.get_node_or_null("MediterraneanOcean") as Node3D
+
+	await _prof_sample("0_BASELINE", vp_rid)
+
+	world.hud.visible = false
+	await _prof_sample("1_NO_HUD", vp_rid)
+
+	if world.scenery:
+		world.scenery.visible = false
+	await _prof_sample("2_NO_SCENERY", vp_rid)
+
+	if ocean:
+		ocean.visible = false
+	await _prof_sample("3_NO_OCEAN", vp_rid)
+
+	world.atmosphere.cloud_low.visible = false
+	if world.clouds_3d:
+		world.clouds_3d.visible = false
+	await _prof_sample("4_NO_CLOUDS", vp_rid)
+
+	for c in world.terrain.get_children():
+		if c is MeshInstance3D and c.name.begins_with("TerrainChunk"):
+			c.visible = false
+	await _prof_sample("5_NO_TERRAIN", vp_rid)
+
+	world.atmosphere.sun_light.shadow_enabled = false
+	await _prof_sample("6_NO_SHADOWS", vp_rid)
+
+	if env_n and env_n.environment:
+		env_n.environment.ssao_enabled = false
+		env_n.environment.glow_enabled = false
+	await _prof_sample("7_NO_SSAO_GLOW", vp_rid)
+
+	get_viewport().msaa_3d = Viewport.MSAA_DISABLED
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+	await _prof_sample("8_NO_AA", vp_rid)
+
+	if env_n and env_n.environment:
+		env_n.environment.background_mode = Environment.BG_COLOR
+		env_n.environment.background_color = Color(0.2, 0.4, 0.7)
+	await _prof_sample("9_NO_SKY", vp_rid)
+
+	world.kaan.visible = false
+	await _prof_sample("10_EMPTY_SCENE", vp_rid)
+
+	world.kaan.freeze = false
+
+
+func _prof_sample(label: String, vp_rid: RID) -> void:
+	for _i in range(8):
+		await get_tree().process_frame
+	var t0 := Time.get_ticks_usec()
+	var n := 30
+	var gpu_sum := 0.0
+	var cpu_sum := 0.0
+	for _i in range(n):
+		await get_tree().process_frame
+		gpu_sum += RenderingServer.viewport_get_measured_render_time_gpu(vp_rid)
+		cpu_sum += RenderingServer.viewport_get_measured_render_time_cpu(vp_rid)
+	var dt := float(Time.get_ticks_usec() - t0) / 1000.0
+	var fps := float(n) / (dt / 1000.0)
+	var objs := Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)
+	var prims := Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME)
+	var draws := Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)
+	var proc_ms := Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
+	var phys_ms := Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0
+	print("%-15s | FPS=%5.1f | Frame=%6.2fms | GPU=%5.2fms | CPU_R=%5.2fms | Proc=%5.2fms | Phys=%5.2fms | Draws=%d | Prims=%d | Objs=%d" % [
+		label, fps, dt / float(n), gpu_sum / float(n), cpu_sum / float(n), proc_ms, phys_ms, int(draws), int(prims), int(objs)
+	])

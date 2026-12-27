@@ -7,6 +7,7 @@ var _time_lbl: Label = null
 var _btn_ctrl: Button = null
 var _btn_inv: Button = null
 var _btn_hud: Button = null
+var _btn_screen: Button = null
 var _scenario_btns: Dictionary = {}
 var _quality_btns: Dictionary = {}
 
@@ -200,13 +201,24 @@ func _build_ui() -> void:
 
 	left.add_child(_make_section_label("UÇUŞ & ARAYÜZ AYARLARI"))
 
+	var ctrl_row := HBoxContainer.new()
+	ctrl_row.add_theme_constant_override("separation", 8)
+	left.add_child(ctrl_row)
+
 	_btn_ctrl = Button.new()
+	_btn_ctrl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_style_button(_btn_ctrl, false, 12)
 	_btn_ctrl.pressed.connect(func() -> void:
 		GameState.cycle_control_mode()
 		_refresh_setting_labels()
 	)
-	left.add_child(_btn_ctrl)
+	ctrl_row.add_child(_btn_ctrl)
+
+	_btn_screen = Button.new()
+	_btn_screen.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_style_button(_btn_screen, false, 12)
+	_btn_screen.pressed.connect(_toggle_fullscreen)
+	ctrl_row.add_child(_btn_screen)
 
 	var set_row := HBoxContainer.new()
 	set_row.add_theme_constant_override("separation", 8)
@@ -276,7 +288,7 @@ func _build_ui() -> void:
 SİSTEMLER & İNİŞ:
   G / F: İniş Takımı / Flap   |   J: Yakalama Kancası (TCG Anadolu)
   B / X: Tekerlek Freni / Hava Freni   |   K / I: Kanopi / Motor
-  O: Otopilot   |   H: HUD Yoğunluğu (Sade / Taktik / Gizli)
+  O: Otopilot (Kanat Düzle)   |   H: HUD Yoğunluğu (Sade / Taktik / Gizli)
 
 MUHAREBE & SAVUNMA:
   Tab: Hedef Kilitle   |   1: Silah Seç (Gökdoğan / Bozdoğan / 20mm)
@@ -285,17 +297,47 @@ MUHAREBE & SAVUNMA:
 
 DÜNYA & KAYIT:
   M: Taktik Harita   |   F12: Fotoğraf Modu   |   R: 60 sn Tekrar
-  L: Gece Uçuş İzi   |   T: Günün Saati   |   Esc: Menü"""
+  L: Gece Uçuş İzi   |   T: Günün Saati   |   F3: FPS   |   F11: Ekran   |   Esc: Menü"""
 	controls.add_theme_font_size_override("font_size", 12)
 	controls.add_theme_color_override("font_color", Color(0.84, 0.91, 0.93))
 	guide_panel.add_child(controls)
 
+	var hint_bar := Label.new()
+	hint_bar.text = "[Z] Flare · [O] Otopilot (Kanat Düzle) · [F3] FPS · [F11] Ekran"
+	hint_bar.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint_bar.add_theme_font_size_override("font_size", 12)
+	hint_bar.add_theme_color_override("font_color", Color(0.58, 0.88, 0.84))
+	root_vb.add_child(hint_bar)
+
+	_refresh_setting_labels()
+
+
+func _is_fullscreen() -> bool:
+	if DisplayServer.get_name() == "headless":
+		return true
+	var cur_mode: DisplayServer.WindowMode = DisplayServer.window_get_mode()
+	return cur_mode == DisplayServer.WINDOW_MODE_FULLSCREEN or cur_mode == DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN
+
+
+func _toggle_fullscreen() -> void:
+	if DisplayServer.get_name() == "headless" or GameState.qa_mode:
+		return
+	if _is_fullscreen():
+		var scr: Rect2i = DisplayServer.screen_get_usable_rect()
+		var win_sz := Vector2i(mini(1600, scr.size.x - 80), mini(900, scr.size.y - 80))
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+		DisplayServer.window_set_size(win_sz)
+		DisplayServer.window_set_position(scr.position + (scr.size - win_sz) / 2)
+	else:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 	_refresh_setting_labels()
 
 
 func _refresh_setting_labels() -> void:
 	if _btn_ctrl:
 		_btn_ctrl.text = "Kontrol: Akıllı Fare (Önerilen)" if GameState.control_mode == GameState.ControlMode.MOUSE_AIM else "Kontrol: Klavye Simülasyon"
+	if _btn_screen:
+		_btn_screen.text = "TAM EKRAN (F11)" if _is_fullscreen() else "PENCERELİ (F11)"
 	if _btn_inv:
 		_btn_inv.text = "Yunuslama: Ters" if GameState.invert_pitch else "Yunuslama: Normal"
 	if _btn_hud:
@@ -314,6 +356,12 @@ func _refresh_setting_labels() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		var ek := event as InputEventKey
+		if visible and ek.pressed and not ek.echo and ek.keycode == KEY_F11 and not GameState.qa_mode:
+			_toggle_fullscreen()
+			get_viewport().set_input_as_handled()
+			return
 	if event.is_action_pressed("toggle_pause"):
 		if GameState.is_photo_mode:
 			return

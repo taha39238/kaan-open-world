@@ -231,7 +231,7 @@ func _update_transform(delta: float, telemetry: Dictionary) -> void:
 
 		# Singularity-free smooth horizon/aircraft up tracking (never flips upside down in loops!)
 		var horiz_factor := clampf(1.0 - absf(fwd.y), 0.0, 1.0)
-		var target_up := up.lerp(Vector3.UP, 0.48 * horiz_factor).normalized()
+		var target_up := up.lerp(Vector3.UP, 0.32 * horiz_factor).normalized()
 		if _cam_up.dot(target_up) < -0.5:
 			target_up = up
 		_cam_up = _cam_up.lerp(target_up, clampf(delta * 4.8, 0.0, 1.0)).normalized()

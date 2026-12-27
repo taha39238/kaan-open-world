@@ -31,6 +31,9 @@ var autopilot_on: bool = false
 # Mouse-Aim Instructor 3D Target Direction (Zero OS cursor drift!)
 var aim_dir: Vector3 = Vector3(0.0, 0.0, -1.0)
 var _manual_override_timer: float = 0.0
+var _held_bank_rad: float = 0.0
+var _cached_telemetry: Dictionary = {}
+var _cached_tel_tick: int = -1
 
 # Combat, Countermeasures & Weapons
 var selected_weapon: int = 0  # 0 = GOKDOGAN BVR, 1 = BOZDOGAN WVR, 2 = 20mm TOP
@@ -262,9 +265,13 @@ func reset_to_pose(pos: Vector3, yaw_deg: float, speed_mps: float, gear: bool, e
 	engine_rpm = throttle_cmd if engine else 0.0
 	autopilot_on = false
 	_manual_override_timer = 0.0
+	_held_bank_rad = 0.0
+	_cached_tel_tick = -1
 	ctrl_pitch = 0.0
 	ctrl_roll = 0.0
 	ctrl_yaw = 0.0
+	if AudioManager:
+		AudioManager.set_cannon_firing(false)
 
 	var b := Basis(Vector3.UP, deg_to_rad(yaw_deg))
 	# Zero-drift initial AoA match so air starts hold exact horizontal flight path
@@ -402,10 +409,14 @@ func _process(delta: float) -> void:
 		wheel_brake_on = Input.is_action_pressed("wheel_brake")
 
 	# Continuous cannon trigger (weapon index 2 = 20MM DÖNER TOP)
+	var firing_cannon_now: bool = false
 	if not _crashed:
 		if Input.is_action_pressed("fire_cannon") or (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not GameState.is_map_open and (GameState.control_mode == GameState.ControlMode.MOUSE_AIM or not GameState.qa_mode)):
 			if selected_weapon == 2 or Input.is_action_pressed("fire_cannon"):
+				firing_cannon_now = true
 				_try_fire_cannon()
+	if AudioManager:
+		AudioManager.set_cannon_firing(firing_cannon_now and cannon_ammo > 0)
 
 	# Spool engines (snappy response into afterburner)
 	var effective_throttle: float = bot_throttle if bot_override else throttle_cmd
@@ -528,11 +539,15 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		roll_in = clampf(bot_roll, -1.0, 1.0)
 		yaw_in = clampf(bot_yaw, -1.0, 1.0)
 		throttle_cmd = clampf(bot_throttle, 0.0, 1.20)
+		if absf(bot_roll) > 0.04:
+			_held_bank_rad = cur_bank
+			aim_dir = (-b.z).normalized()
 	elif autopilot_on:
 		var ap := _compute_autopilot(b, pos, terrain_h)
 		pitch_in = ap.x
 		roll_in = ap.y
 		yaw_in = ap.z
+		_held_bank_rad = cur_bank
 		aim_dir = (-b.z).normalized()
 	else:
 		var key_p := Input.get_axis("pitch_down", "pitch_up")
@@ -541,16 +556,41 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		var key_r := Input.get_axis("roll_left", "roll_right")
 		var key_y := Input.get_axis("yaw_left", "yaw_right")
 
-		if absf(key_p) > 0.05 or absf(key_r) > 0.05 or absf(key_y) > 0.05:
-			_manual_override_timer = 0.25
-			pitch_in = key_p
-			roll_in = key_r
-			yaw_in = key_y
+		if absf(key_p) > 0.04 or absf(key_r) > 0.04 or absf(key_y) > 0.04:
+			if absf(key_r) > 0.04:
+				roll_in = key_r
+				_held_bank_rad = cur_bank
+			elif not on_ground:
+				if absf(p) < 0.18:
+					roll_in = clampf(wrapf(_held_bank_rad - cur_bank, -PI, PI) * 1.4 - p * 0.45, -0.5, 0.5)
+				else:
+					roll_in = clampf(-p * 0.45, -0.35, 0.35)
+					_held_bank_rad = cur_bank
+			else:
+				_held_bank_rad = 0.0
+			pitch_in = key_p if absf(key_p) > 0.04 else 0.0
+			yaw_in = key_y if absf(key_y) > 0.04 else 0.0
+			_manual_override_timer = 0.08
 			aim_dir = (-b.z).normalized()
-		elif _manual_override_timer > 0.0:
-			_manual_override_timer = maxf(0.0, _manual_override_timer - dt)
+		elif GameState.control_mode == GameState.ControlMode.KEYBOARD_DIRECT:
+			if _manual_override_timer > 0.0:
+				_manual_override_timer = maxf(0.0, _manual_override_timer - dt)
+			if not on_ground:
+				if absf(p) < 0.18:
+					roll_in = clampf(wrapf(_held_bank_rad - cur_bank, -PI, PI) * 1.4 - p * 0.45, -0.5, 0.5)
+				else:
+					_held_bank_rad = cur_bank
+					roll_in = clampf(-p * 0.45, -0.35, 0.35)
+			else:
+				_held_bank_rad = 0.0
+				roll_in = clampf(-cur_bank * 2.0 - p * 0.5, -1.0, 1.0)
 			aim_dir = (-b.z).normalized()
 		elif GameState.control_mode == GameState.ControlMode.MOUSE_AIM:
+			if _manual_override_timer > 0.0:
+				_manual_override_timer = maxf(0.0, _manual_override_timer - dt)
+				_held_bank_rad = cur_bank
+				aim_dir = (-b.z).normalized()
+
 			# Zero-drift War Thunder / Ace Combat style FBW Instructor tracking 3D aim_dir
 			var level_w := clampf(b.y.y, 0.0, 1.0)
 			var target_nose := aim_dir
@@ -569,17 +609,23 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 
 			var desired_bank := cur_bank
 			if on_ground:
+				_held_bank_rad = 0.0
 				desired_bank = 0.0
 				yaw_in = clampf(horiz_err * 2.5, -0.8, 0.8)
 			else:
-				var vert_fade := clampf((0.92 - absf(aim_dir.y)) / 0.15, 0.0, 1.0)
-				if absf(horiz_err) < 0.06:
-					desired_bank = lerpf(cur_bank, horiz_err * 3.5, vert_fade)
-					yaw_in = clampf(err_x * 3.0, -0.45, 0.45)
-				else:
-					var target_b := clampf(horiz_err * 2.4, -deg_to_rad(78.0), deg_to_rad(78.0))
-					desired_bank = lerpf(cur_bank, target_b, vert_fade)
+				if absf(horiz_err) >= 0.075:
+					var mouse_target_bank := clampf(horiz_err * 2.45, -deg_to_rad(78.0), deg_to_rad(78.0))
+					_held_bank_rad = lerpf(_held_bank_rad, mouse_target_bank, clampf(dt * 4.2, 0.0, 1.0))
+					desired_bank = _held_bank_rad
 					yaw_in = clampf(err_x * 1.4, -0.35, 0.35)
+				else:
+					desired_bank = _held_bank_rad
+					yaw_in = clampf(err_x * 1.4, -0.25, 0.25)
+
+				if absf(cur_bank) > deg_to_rad(3.5) and absf(cur_bank) < deg_to_rad(86.0) and tas_mps > 45.0:
+					var clamped_b := clampf(cur_bank, -deg_to_rad(76.0), deg_to_rad(76.0))
+					var turn_rate_y := -(9.81 * tan(clamped_b)) / maxf(55.0, tas_mps) * 0.88
+					aim_dir = aim_dir.rotated(Vector3.UP, turn_rate_y * dt).normalized()
 
 			var bank_err := wrapf(desired_bank - cur_bank, -PI, PI)
 			roll_in = clampf(bank_err * 2.1 - p * 0.52, -1.0, 1.0)
@@ -591,8 +637,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	# Soft AoA & G limiters (skipped under automated bot stress tests if negative/high-G intentional)
 	if aoa_deg > 25.0 and pitch_in > 0.0:
 		pitch_in *= clampf(1.0 - (aoa_deg - 25.0) / 10.0, 0.12, 1.0)
-	if not bot_override and g_load > 8.2 and pitch_in > 0.0:
-		pitch_in *= clampf(1.0 - (g_load - 8.2) / 1.5, 0.2, 1.0)
+	if not bot_override and g_load > 9.6 and pitch_in > 0.0:
+		pitch_in *= clampf(1.0 - (g_load - 9.6) / 2.2, 0.35, 1.0)
 
 	ctrl_pitch = lerpf(ctrl_pitch, pitch_in, clampf(dt * 9.5, 0.0, 1.0))
 	ctrl_roll = lerpf(ctrl_roll, roll_in, clampf(dt * 11.5, 0.0, 1.0))
@@ -663,7 +709,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	var damp_roll := -105000.0 * damp_q * p
 	if absf(ctrl_roll) < 0.04 and not on_ground:
 		damp_roll += -25000.0 * p
-	var dihedral := -42000.0 * damp_q * sin(beta)
+	var dihedral := 0.0 if not on_ground else (-42000.0 * damp_q * sin(beta))
 
 	var cmd_yaw := 185000.0 * ctrl_q * ctrl_yaw
 	var coord_yaw := clampf(-sin(cur_bank) * 0.12, -0.2, 0.2) * (0.0 if on_ground else 1.0)
@@ -697,7 +743,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 func _compute_autopilot(b: Basis, pos: Vector3, terrain_h: float) -> Vector3:
 	var fwd := -b.z
 	var pitch_rad := asin(clampf(fwd.y, -1.0, 1.0))
-	var roll_rad := atan2(b.x.y, b.y.y)
+	var roll_rad := atan2(-b.x.y, b.y.y)
 
 	var ahead_h := terrain_h
 	if GameState.world_ref and GameState.world_ref.terrain:
@@ -1019,19 +1065,10 @@ func _update_articulated_nodes(delta: float) -> void:
 		_thr_piv.rotation_degrees.x = -throttle_cmd * 32.0
 
 
-func _update_g_physiology(delta: float) -> void:
-	if g_load > 6.6:
-		g_tolerance = maxf(0.0, g_tolerance - delta * (g_load - 6.3) * 0.16)
-	else:
-		g_tolerance = minf(1.0, g_tolerance + delta * 0.35)
-
-	var target_bo := clampf(1.0 - g_tolerance * 1.35, 0.0, 0.96) if g_load > 7.2 else 0.0
-	if g_load > 9.5:
-		target_bo = maxf(target_bo, 0.72)
-	g_blackout = lerpf(g_blackout, target_bo, clampf(delta * 3.5, 0.0, 1.0))
-
-	var target_ro := clampf((-g_load - 2.6) / 3.0, 0.0, 0.75) if g_load < -2.6 else 0.0
-	g_redout = lerpf(g_redout, target_ro, clampf(delta * 4.5, 0.0, 1.0))
+func _update_g_physiology(_delta: float) -> void:
+	g_tolerance = 1.0
+	g_blackout = 0.0
+	g_redout = 0.0
 
 
 func _get_all_hostiles() -> Array[Node3D]:
@@ -1133,7 +1170,6 @@ func _try_fire_cannon() -> void:
 		return
 	cannon_ammo -= 1
 	_cannon_cooldown = 0.055
-	AudioManager.play_sfx("cannon_loop", "Exterior", -6.0, randf_range(0.95, 1.05))
 	if GameState.world_ref and GameState.world_ref.has_method("spawn_cannon_round"):
 		var b := global_transform.basis
 		var muzzle := global_position - b.z * 7.0 + b.x * 0.9 - b.y * 0.2
@@ -1202,6 +1238,10 @@ func _compute_ils_status() -> Dictionary:
 
 
 func get_flight_telemetry() -> Dictionary:
+	var tick_key: int = ((int(Engine.get_process_frames()) * 64 + (int(Engine.get_physics_frames()) & 63)) * 4) + (1 if Engine.is_in_physics_frame() else 0) + (2 if _crashed else 0)
+	if tick_key == _cached_tel_tick and not _cached_telemetry.is_empty():
+		return _cached_telemetry
+
 	var fwd := -global_transform.basis.z
 	var h_xz := Vector2(fwd.x, fwd.z)
 	var hdg := fposmod(rad_to_deg(atan2(h_xz.x, -h_xz.y)), 360.0)
@@ -1210,7 +1250,7 @@ func get_flight_telemetry() -> Dictionary:
 	var rwr: Dictionary = _compute_rwr_status()
 	var ils_allowed: bool = (not on_ground) and (gear_down or flaps_down or GameState.current_scenario == GameState.Scenario.CARRIER_APPROACH)
 	var ils: Dictionary = _compute_ils_status() if ils_allowed else {}
-	return {
+	_cached_telemetry = {
 		"ias_knots": ias_mps * 1.94384,
 		"tas_mps": tas_mps,
 		"mach": mach,
@@ -1262,6 +1302,8 @@ func get_flight_telemetry() -> Dictionary:
 		"aim_dir": aim_dir,
 		"control_mode": GameState.control_mode,
 	}
+	_cached_tel_tick = tick_key
+	return _cached_telemetry
 
 
 func capture_replay_frame() -> Dictionary:
@@ -1282,6 +1324,7 @@ func capture_replay_frame() -> Dictionary:
 
 func apply_replay_frame(f: Dictionary) -> void:
 	global_transform = f["t"]
+	_cached_tel_tick = -1
 	engine_rpm = float(f["rpm"])
 	gear_anim = float(f["gear"])
 	flap_anim = float(f["flap"])

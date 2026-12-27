@@ -24,47 +24,20 @@ const CARDINALS := {
 
 const VIGNETTE_SHADER_CODE := """shader_type canvas_item;
 
-uniform float blackout = 0.0;
-uniform float redout = 0.0;
 uniform float cloud_mist = 0.0;
 uniform float time_sec = 0.0;
 
 void fragment() {
 	vec2 p = (UV - vec2(0.5)) * vec2(1.7777, 1.0);
 	float r = length(p);
-
-	vec3 col = vec3(0.0);
 	float alpha = 0.0;
-
-	if (blackout > 0.01) {
-		float tunnel_r = mix(1.05, 0.16, clamp(blackout, 0.0, 1.0));
-		float bo_mask = smoothstep(tunnel_r - 0.28, tunnel_r + 0.22, r);
-		float center_dim = clamp((blackout - 0.72) / 0.28, 0.0, 1.0) * 0.55;
-		float a_bo = clamp(max(bo_mask * clamp(blackout * 1.25, 0.0, 0.96), center_dim), 0.0, 0.96);
-		col = vec3(0.0, 0.0, 0.0);
-		alpha = a_bo;
-	} else if (redout > 0.01) {
-		float ro_r = mix(0.95, 0.25, clamp(redout, 0.0, 1.0));
-		float ro_mask = smoothstep(ro_r - 0.30, ro_r + 0.25, r);
-		float a_ro = clamp(ro_mask * redout * 0.78, 0.0, 0.72);
-		col = vec3(0.68, 0.04, 0.04);
-		alpha = a_ro;
-	}
-
 	if (cloud_mist > 0.03) {
 		float ang = atan(p.y, p.x);
 		float wisp = 0.06 * sin(ang * 5.0 + time_sec * 1.4) + 0.04 * cos(ang * 9.0 - time_sec * 1.9);
 		float mist_mask = smoothstep(0.42, 1.06, r + wisp);
-		float a_mist = clamp(mist_mask * cloud_mist * 0.62, 0.0, 0.65);
-		vec3 mist_col = vec3(0.92, 0.95, 0.99);
-		float out_a = clamp(alpha + a_mist * (1.0 - alpha), 0.0, 0.98);
-		if (out_a > 0.001) {
-			col = (col * alpha + mist_col * a_mist * (1.0 - alpha)) / out_a;
-			alpha = out_a;
-		}
+		alpha = clamp(mist_mask * cloud_mist * 0.62, 0.0, 0.65);
 	}
-
-	COLOR = vec4(col, alpha);
+	COLOR = vec4(vec3(0.92, 0.95, 0.99), alpha);
 }
 """
 
@@ -77,6 +50,8 @@ var _mfd_display: MFDDisplay = null
 var _vignette_rect: ColorRect = null
 var _vignette_mat: ShaderMaterial = null
 var _hide_ui: bool = false
+var _show_fps: bool = true
+var _smooth_fps: float = 60.0
 
 var _toast_title: String = ""
 var _toast_body: String = ""
@@ -466,10 +441,16 @@ class _ScreenHudDraw extends Control:
 		var cy: float = h * 0.5
 		var font: Font = ThemeDB.fallback_font
 
-		# G-LOC Blackout tunnel-vision text (vignette shader handles peripheral radial darkening/mist!)
-		var bo: float = float(telemetry.get("g_blackout", 0.0))
-		if bo > 0.55:
-			CockpitHUD._draw_text_shadowed(self, font, Vector2(cx - 140.0, cy), "AŞIRI G — BİLİNÇ KAYBI", HORIZONTAL_ALIGNMENT_LEFT, 22, HUD_RED)
+		# Subtle top-left live FPS / Quality / Control badge (toggled by F3, hidden in photo/QA mode)
+		if hud_owner._show_fps and not GameState.is_photo_mode and not GameState.qa_mode:
+			var q_names: Array[String] = ["YÜKSEK", "ORTA", "DÜŞÜK"]
+			var q_str: String = q_names[clampi(GameState.quality_level, 0, 2)]
+			var m_str: String = "FARE" if GameState.control_mode == GameState.ControlMode.MOUSE_AIM else "KLAVYE"
+			var fps_i: int = int(round(hud_owner._smooth_fps))
+			var fps_col: Color = HUD_GREEN if fps_i >= 50 else (HUD_AMBER if fps_i >= 30 else HUD_RED)
+			draw_rect(Rect2(18.0, 16.0, 178.0, 28.0), Color(0.02, 0.04, 0.06, 0.56))
+			draw_rect(Rect2(18.0, 16.0, 178.0, 28.0), Color(0.45, 0.72, 0.78, 0.28), false, 1.0)
+			CockpitHUD._draw_text_shadowed(self, font, Vector2(26.0, 34.0), "%d FPS · %s · %s" % [fps_i, q_str, m_str], HORIZONTAL_ALIGNMENT_LEFT, 11, fps_col)
 
 		# Optional TACTICAL compact center pitch reference (ONLY when [H] cycles to TACTICAL in external view)
 		var show_tactical: bool = (not is_cockpit) and (GameState.hud_mode == GameState.HudMode.TACTICAL)
@@ -563,8 +544,9 @@ class _ScreenHudDraw extends Control:
 		var px_deg: float = 4.5
 
 		draw_rect(Rect2(cx - half_w - 10.0, top_y, rib_w + 20.0, 42.0), HUD_BACKDROP)
-		draw_line(Vector2(cx - half_w, top_y + 28.0), Vector2(cx + half_w, top_y + 28.0), Color(0.88, 0.95, 1.0, 0.50), 1.6)
 
+		var tick_lines := PackedVector2Array([Vector2(cx - half_w, top_y + 28.0), Vector2(cx + half_w, top_y + 28.0)])
+		var labels: Array[Array] = []
 		var base_h: int = int(floor(hdg / 5.0)) * 5
 		for off_d: int in range(-45, 50, 5):
 			var tick_h: int = posmod(base_h + off_d, 360)
@@ -575,13 +557,16 @@ class _ScreenHudDraw extends Control:
 			var is_card: bool = CockpitHUD.CARDINALS.has(tick_h)
 			var is_maj: bool = (tick_h % 15 == 0) or is_card
 			var tick_len: float = 10.0 if is_maj else 6.0
-			draw_line(Vector2(tx, top_y + 28.0), Vector2(tx, top_y + 28.0 - tick_len), Color(0.94, 0.98, 1.0, 0.88 if is_maj else 0.55), 2.0)
+			tick_lines.append(Vector2(tx, top_y + 28.0))
+			tick_lines.append(Vector2(tx, top_y + 28.0 - tick_len))
 			if is_card and absf(tx - cx) > 42.0:
 				var c_lbl: String = str(CockpitHUD.CARDINALS[tick_h])
-				CockpitHUD._draw_text_shadowed(self, font, Vector2(tx - float(c_lbl.length()) * 4.5, top_y + 15.0), c_lbl, HORIZONTAL_ALIGNMENT_LEFT, 14, HUD_CYAN)
+				labels.append([Vector2(tx - float(c_lbl.length()) * 4.5, top_y + 15.0), c_lbl, 14, HUD_CYAN])
 			elif tick_h % 30 == 0 and absf(tx - cx) > 42.0:
 				var n_lbl: String = "%03d" % tick_h
-				CockpitHUD._draw_text_shadowed(self, font, Vector2(tx - 13.0, top_y + 15.0), n_lbl, HORIZONTAL_ALIGNMENT_LEFT, 13, Color(0.90, 0.95, 0.98, 0.90))
+				labels.append([Vector2(tx - 13.0, top_y + 15.0), n_lbl, 13, Color(0.90, 0.95, 0.98, 0.90)])
+
+		draw_multiline(tick_lines, Color(0.90, 0.96, 1.0, 0.78), 1.8)
 
 		if is_instance_valid(aircraft):
 			var tgt_n_rib: Node3D = CockpitHUD._valid_node3d(telemetry.get("locked_target"))
@@ -598,8 +583,11 @@ class _ScreenHudDraw extends Control:
 
 		draw_rect(Rect2(cx - 34.0, top_y + 3.0, 68.0, 23.0), Color(0.03, 0.06, 0.09, 0.86))
 		draw_rect(Rect2(cx - 34.0, top_y + 3.0, 68.0, 23.0), Color(0.76, 0.93, 1.0, 0.82), false, 1.5)
-		CockpitHUD._draw_text_shadowed(self, font, Vector2(cx - 21.0, top_y + 20.0), "%03d°" % int(round(hdg)), HORIZONTAL_ALIGNMENT_LEFT, 15, HUD_WHITE)
 		draw_colored_polygon(PackedVector2Array([Vector2(cx, top_y + 29.0), Vector2(cx - 4.5, top_y + 35.0), Vector2(cx + 4.5, top_y + 35.0)]), HUD_WHITE)
+
+		for lbl_item: Array in labels:
+			draw_string(font, lbl_item[0] as Vector2, str(lbl_item[1]), HORIZONTAL_ALIGNMENT_LEFT, -1, int(lbl_item[2]), lbl_item[3] as Color)
+		draw_string(font, Vector2(cx - 21.0, top_y + 20.0), "%03d°" % int(round(hdg)), HORIZONTAL_ALIGNMENT_LEFT, -1, 15, HUD_WHITE)
 
 	func _draw_airspeed_tape(font: Font, h: float) -> void:
 		var kts: float = float(telemetry.get("ias_knots", 0.0))
@@ -613,12 +601,11 @@ class _ScreenHudDraw extends Control:
 		var half_h: float = 114.0
 		var px_kt: float = 1.45
 
-		# Backdrop pill behind tape ladder & sub-telemetry
 		draw_rect(Rect2(box_x - 10.0, tape_cy - half_h - 24.0, 96.0, half_h * 2.0 + 32.0), HUD_BACKDROP)
 		draw_rect(Rect2(box_x - 10.0, tape_cy + half_h + 10.0, 184.0, 26.0), HUD_BACKDROP)
-		CockpitHUD._draw_text_shadowed(self, font, Vector2(box_x + 4.0, tape_cy - half_h - 6.0), "HIZ KT", HORIZONTAL_ALIGNMENT_LEFT, 12, Color(0.76, 0.92, 0.98, 0.90))
 
-		draw_line(Vector2(spine_x, tape_cy - half_h), Vector2(spine_x, tape_cy + half_h), Color(0.90, 0.96, 1.0, 0.56), 2.0)
+		var tick_lines := PackedVector2Array([Vector2(spine_x, tape_cy - half_h), Vector2(spine_x, tape_cy + half_h)])
+		var labels: Array[Array] = []
 		var base_s: int = int(floor(kts / 10.0)) * 10
 		for off_s: int in range(-90, 100, 10):
 			var sv: int = base_s + off_s
@@ -628,9 +615,12 @@ class _ScreenHudDraw extends Control:
 			if absf(sy - tape_cy) > half_h:
 				continue
 			var is_maj: bool = (sv % 50 == 0)
-			draw_line(Vector2(spine_x - (13.0 if is_maj else 7.0), sy), Vector2(spine_x, sy), Color(0.94, 0.98, 1.0, 0.88 if is_maj else 0.55), 2.0)
+			tick_lines.append(Vector2(spine_x - (13.0 if is_maj else 7.0), sy))
+			tick_lines.append(Vector2(spine_x, sy))
 			if is_maj and absf(sy - tape_cy) > 30.0:
-				CockpitHUD._draw_text_shadowed(self, font, Vector2(spine_x - 50.0, sy + 5.0), "%d" % sv, HORIZONTAL_ALIGNMENT_LEFT, 14, Color(0.90, 0.96, 0.99, 0.90))
+				labels.append([Vector2(spine_x - 50.0, sy + 5.0), "%d" % sv])
+
+		draw_multiline(tick_lines, Color(0.92, 0.97, 1.0, 0.78), 1.8)
 
 		var pts := PackedVector2Array([
 			Vector2(box_x, tape_cy - 17.0),
@@ -642,10 +632,13 @@ class _ScreenHudDraw extends Control:
 		])
 		draw_colored_polygon(PackedVector2Array([pts[0], pts[1], pts[2], pts[3], pts[4]]), Color(0.03, 0.06, 0.09, 0.86))
 		draw_polyline(pts, Color(0.76, 0.93, 1.0, 0.86), 1.8)
-		CockpitHUD._draw_text_shadowed(self, font, Vector2(box_x + 9.0, tape_cy + 7.0), "%d" % int(round(kts)), HORIZONTAL_ALIGNMENT_LEFT, 19, HUD_WHITE)
 
+		draw_string(font, Vector2(box_x + 4.0, tape_cy - half_h - 6.0), "HIZ KT", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.76, 0.92, 0.98, 0.90))
+		for lbl_item: Array in labels:
+			draw_string(font, lbl_item[0] as Vector2, str(lbl_item[1]), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(0.90, 0.96, 0.99, 0.90))
+		draw_string(font, Vector2(box_x + 9.0, tape_cy + 7.0), "%d" % int(round(kts)), HORIZONTAL_ALIGNMENT_LEFT, -1, 19, HUD_WHITE)
 		var sub_col: Color = HUD_AMBER if (mach > 0.98 or g_v > 6.5) else Color(0.88, 0.95, 0.99, 0.95)
-		CockpitHUD._draw_text_shadowed(self, font, Vector2(box_x - 4.0, tape_cy + half_h + 28.0), "M %.2f · %.1fG · α %.1f°" % [mach, g_v, aoa], HORIZONTAL_ALIGNMENT_LEFT, 14, sub_col)
+		draw_string(font, Vector2(box_x - 4.0, tape_cy + half_h + 28.0), "M %.2f · %.1fG · α %.1f°" % [mach, g_v, aoa], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, sub_col)
 
 	func _draw_altitude_tape(font: Font, w: float, h: float) -> void:
 		var alt_m: float = float(telemetry.get("alt_msl_m", 0.0))
@@ -660,9 +653,9 @@ class _ScreenHudDraw extends Control:
 
 		draw_rect(Rect2(spine_x - 4.0, tape_cy - half_h - 24.0, 96.0, half_h * 2.0 + 32.0), HUD_BACKDROP)
 		draw_rect(Rect2(spine_x - 38.0, tape_cy + half_h + 10.0, 158.0, 26.0), HUD_BACKDROP)
-		CockpitHUD._draw_text_shadowed(self, font, Vector2(spine_x + 12.0, tape_cy - half_h - 6.0), "İRT m", HORIZONTAL_ALIGNMENT_LEFT, 12, Color(0.76, 0.92, 0.98, 0.90))
 
-		draw_line(Vector2(spine_x, tape_cy - half_h), Vector2(spine_x, tape_cy + half_h), Color(0.90, 0.96, 1.0, 0.56), 2.0)
+		var tick_lines := PackedVector2Array([Vector2(spine_x, tape_cy - half_h), Vector2(spine_x, tape_cy + half_h)])
+		var labels: Array[Array] = []
 		var base_a: int = int(floor(alt_m / 50.0)) * 50
 		for off_a: int in range(-350, 400, 50):
 			var av: int = base_a + off_a
@@ -672,9 +665,12 @@ class _ScreenHudDraw extends Control:
 			if absf(ay - tape_cy) > half_h:
 				continue
 			var is_maj: bool = (av % 100 == 0)
-			draw_line(Vector2(spine_x, ay), Vector2(spine_x + (13.0 if is_maj else 7.0), ay), Color(0.94, 0.98, 1.0, 0.88 if is_maj else 0.55), 2.0)
+			tick_lines.append(Vector2(spine_x, ay))
+			tick_lines.append(Vector2(spine_x + (13.0 if is_maj else 7.0), ay))
 			if is_maj and absf(ay - tape_cy) > 30.0:
-				CockpitHUD._draw_text_shadowed(self, font, Vector2(spine_x + 17.0, ay + 5.0), "%d" % av, HORIZONTAL_ALIGNMENT_LEFT, 14, Color(0.90, 0.96, 0.99, 0.90))
+				labels.append([Vector2(spine_x + 17.0, ay + 5.0), "%d" % av])
+
+		draw_multiline(tick_lines, Color(0.92, 0.97, 1.0, 0.78), 1.8)
 
 		var pts := PackedVector2Array([
 			Vector2(box_r, tape_cy - 17.0),
@@ -686,10 +682,13 @@ class _ScreenHudDraw extends Control:
 		])
 		draw_colored_polygon(PackedVector2Array([pts[0], pts[1], pts[2], pts[3], pts[4]]), Color(0.03, 0.06, 0.09, 0.86))
 		draw_polyline(pts, Color(0.76, 0.93, 1.0, 0.86), 1.8)
-		CockpitHUD._draw_text_shadowed(self, font, Vector2(spine_x + 17.0, tape_cy + 7.0), "%d" % int(round(alt_m)), HORIZONTAL_ALIGNMENT_LEFT, 19, HUD_WHITE)
 
+		draw_string(font, Vector2(spine_x + 12.0, tape_cy - half_h - 6.0), "İRT m", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.76, 0.92, 0.98, 0.90))
+		for lbl_item: Array in labels:
+			draw_string(font, lbl_item[0] as Vector2, str(lbl_item[1]), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(0.90, 0.96, 0.99, 0.90))
+		draw_string(font, Vector2(spine_x + 17.0, tape_cy + 7.0), "%d" % int(round(alt_m)), HORIZONTAL_ALIGNMENT_LEFT, -1, 19, HUD_WHITE)
 		var sub_col: Color = HUD_AMBER if agl_m < 80.0 else Color(0.88, 0.95, 0.99, 0.95)
-		CockpitHUD._draw_text_shadowed(self, font, Vector2(spine_x - 32.0, tape_cy + half_h + 28.0), "R %dm · VS %+d" % [int(round(agl_m)), int(round(vsi))], HORIZONTAL_ALIGNMENT_LEFT, 14, sub_col)
+		draw_string(font, Vector2(spine_x - 32.0, tape_cy + half_h + 28.0), "R %dm · VS %+d" % [int(round(agl_m)), int(round(vsi))], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, sub_col)
 
 	func _draw_center_aim_and_fpv(font: Font, w: float, h: float) -> void:
 		if camera == null or aircraft == null or not is_instance_valid(aircraft):
@@ -834,22 +833,26 @@ class _ScreenHudDraw extends Control:
 		if GameState.score_kills > 0:
 			chips.append(["İMHA %d" % GameState.score_kills, HUD_RED])
 
+		var chip_labels: Array[Array] = []
 		for ch: Array in chips:
 			var lbl: String = str(ch[0])
 			var col: Color = ch[1] as Color
 			var cw: float = float(lbl.length()) * 8.4 + 18.0
 			draw_rect(Rect2(chip_x, chip_y, cw, 22.0), Color(0.02, 0.05, 0.07, 0.72))
 			draw_rect(Rect2(chip_x, chip_y, cw, 22.0), Color(col.r, col.g, col.b, 0.72), false, 1.2)
-			CockpitHUD._draw_text_shadowed(self, font, Vector2(chip_x + 8.0, chip_y + 16.0), lbl, HORIZONTAL_ALIGNMENT_LEFT, 13, col)
+			chip_labels.append([Vector2(chip_x + 8.0, chip_y + 16.0), lbl, col])
 			chip_x += cw + 6.0
 
 		var bar_y: float = h - 46.0
 		draw_rect(Rect2(24.0, bar_y, 294.0, 26.0), Color(0.02, 0.04, 0.06, 0.56))
-		CockpitHUD._draw_text_shadowed(self, font, Vector2(32.0, bar_y + 18.0), "GAZ %d%%" % int(thr * 100.0), HORIZONTAL_ALIGNMENT_LEFT, 14, thr_col)
 		draw_rect(Rect2(114.0, bar_y + 10.0, 88.0, 6.0), Color(0.15, 0.22, 0.26, 0.78))
 		draw_rect(Rect2(114.0, bar_y + 10.0, 88.0 * clampf(thr / 1.2, 0.0, 1.0), 6.0), thr_col)
+
+		for cl_item: Array in chip_labels:
+			draw_string(font, cl_item[0] as Vector2, str(cl_item[1]), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, cl_item[2] as Color)
+		draw_string(font, Vector2(32.0, bar_y + 18.0), "GAZ %d%%" % int(thr * 100.0), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, thr_col)
 		var f_col: Color = HUD_AMBER if fuel < 20.0 else Color(0.84, 0.94, 0.98, 0.96)
-		CockpitHUD._draw_text_shadowed(self, font, Vector2(212.0, bar_y + 18.0), "YAKIT %.0f%%" % fuel, HORIZONTAL_ALIGNMENT_LEFT, 14, f_col)
+		draw_string(font, Vector2(212.0, bar_y + 18.0), "YAKIT %.0f%%" % fuel, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, f_col)
 
 	func _draw_bottom_right_weapons(font: Font, w: float, h: float) -> void:
 		var wk: int = CockpitHUD._get_telemetry_weapon_kind(telemetry)
@@ -866,22 +869,23 @@ class _ScreenHudDraw extends Control:
 		]
 
 		var rx: float = w - 232.0
-		var y_cur: float = h - 126.0
-		draw_rect(Rect2(rx - 14.0, y_cur - 18.0, 222.0, 94.0), Color(0.02, 0.04, 0.06, 0.48))
+		var y_base: float = h - 126.0
+		draw_rect(Rect2(rx - 14.0, y_base - 18.0, 222.0, 94.0), Color(0.02, 0.04, 0.06, 0.48))
+		draw_rect(Rect2(w - 344.0, h - 38.0, 320.0, 22.0), Color(0.02, 0.04, 0.06, 0.48))
+		var y_cur: float = y_base
 		for r: Array in rows:
-			var active: bool = bool(r[2])
-			var name_s: String = str(r[0])
-			var cnt_s: String = str(r[1])
-			var col: Color = HUD_AMBER if active else Color(0.88, 0.95, 0.98, 0.92)
-			if active:
+			if bool(r[2]):
 				draw_rect(Rect2(rx - 12.0, y_cur - 15.0, 218.0, 20.0), Color(0.04, 0.07, 0.09, 0.68))
 				draw_rect(Rect2(rx - 12.0, y_cur - 15.0, 3.5, 20.0), HUD_AMBER)
-			CockpitHUD._draw_text_shadowed(self, font, Vector2(rx, y_cur), name_s, HORIZONTAL_ALIGNMENT_LEFT, 13, col)
-			CockpitHUD._draw_text_shadowed(self, font, Vector2(w - 64.0, y_cur), cnt_s, HORIZONTAL_ALIGNMENT_LEFT, 13, col)
 			y_cur += 22.0
 
-		draw_rect(Rect2(w - 344.0, h - 38.0, 320.0, 22.0), Color(0.02, 0.04, 0.06, 0.48))
-		CockpitHUD._draw_text_shadowed(self, font, Vector2(w - 334.0, h - 22.0), "[H] HUD · [U] Fare · [Z] Flare · [Esc] Menü", HORIZONTAL_ALIGNMENT_LEFT, 13, Color(0.86, 0.94, 0.98, 0.90))
+		y_cur = y_base
+		for r: Array in rows:
+			var col: Color = HUD_AMBER if bool(r[2]) else Color(0.88, 0.95, 0.98, 0.92)
+			draw_string(font, Vector2(rx, y_cur), str(r[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, col)
+			draw_string(font, Vector2(w - 64.0, y_cur), str(r[1]), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, col)
+			y_cur += 22.0
+		draw_string(font, Vector2(w - 334.0, h - 22.0), "[H] HUD · [U] Fare · [Z] Flare · [Esc] Menü", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.86, 0.94, 0.98, 0.90))
 
 	func _draw_radio_card(font: Font, w: float, h: float) -> void:
 		var spk: String = hud_owner._sub_speaker
@@ -1079,6 +1083,29 @@ func _ready() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		var ek := event as InputEventKey
+		if ek.pressed and not ek.echo:
+			if ek.keycode == KEY_F11 and not GameState.qa_mode and not GameState.is_paused:
+				if DisplayServer.get_name() != "headless":
+					var cur_mode: DisplayServer.WindowMode = DisplayServer.window_get_mode()
+					var is_fs: bool = (cur_mode == DisplayServer.WINDOW_MODE_FULLSCREEN or cur_mode == DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN)
+					if is_fs:
+						var scr: Rect2i = DisplayServer.screen_get_usable_rect()
+						var win_sz := Vector2i(mini(1600, scr.size.x - 80), mini(900, scr.size.y - 80))
+						DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+						DisplayServer.window_set_size(win_sz)
+						DisplayServer.window_set_position(scr.position + (scr.size - win_sz) / 2)
+					else:
+						DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+				get_viewport().set_input_as_handled()
+				return
+			if ek.keycode == KEY_F3 and not GameState.is_paused and not GameState.is_photo_mode:
+				_show_fps = not _show_fps
+				if _2d_canvas:
+					_2d_canvas.queue_redraw()
+				get_viewport().set_input_as_handled()
+				return
 	if GameState.is_paused or GameState.is_photo_mode:
 		return
 	if event.is_action_pressed("cycle_hud"):
@@ -1199,18 +1226,18 @@ func _process(delta: float) -> void:
 	if _aircraft == null:
 		return
 
+	var inst_fps: float = Engine.get_frames_per_second()
+	if inst_fps > 0.0:
+		_smooth_fps = lerpf(_smooth_fps, inst_fps, clampf(delta * 4.0, 0.05, 0.35))
+
 	var tel: Dictionary = _aircraft.get_flight_telemetry()
 	var in_cockpit: bool = _camera != null and _camera.is_cockpit_view()
 
 	if _vignette_rect and _vignette_mat:
-		var bo: float = clampf(float(tel.get("g_blackout", 0.0)), 0.0, 1.0)
-		var ro: float = clampf(float(tel.get("g_redout", 0.0)), 0.0, 1.0)
 		var cm: float = clampf(GameState.cloud_immersion, 0.0, 1.0)
-		var vig_active: bool = (not _hide_ui) and (bo > 0.01 or ro > 0.01 or cm > 0.03)
+		var vig_active: bool = (not _hide_ui) and (cm > 0.03)
 		_vignette_rect.visible = vig_active
 		if vig_active:
-			_vignette_mat.set_shader_parameter("blackout", bo)
-			_vignette_mat.set_shader_parameter("redout", ro)
 			_vignette_mat.set_shader_parameter("cloud_mist", cm)
 			_vignette_mat.set_shader_parameter("time_sec", float(Time.get_ticks_msec()) * 0.001)
 

@@ -10,9 +10,24 @@ var _night_lights: Array[OmniLight3D] = []
 
 func _ready() -> void:
 	_setup_colliders(self)
+	_apply_submesh_lod(self)
 	_setup_night_lights()
 	_update_lights(GameState.time_of_day_hours)
 	GameState.time_of_day_changed.connect(_update_lights)
+
+
+func _apply_submesh_lod(node: Node) -> void:
+	for child in node.get_children():
+		if child is MeshInstance3D:
+			var mi := child as MeshInstance3D
+			if mi.mesh != null:
+				var span: float = mi.mesh.get_aabb().get_longest_axis_size() * maxf(absf(mi.scale.x), maxf(absf(mi.scale.y), absf(mi.scale.z)))
+				if span < 4.5:
+					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					mi.visibility_range_end = 2200.0
+				elif span < 18.0:
+					mi.visibility_range_end = 6500.0
+		_apply_submesh_lod(child)
 
 
 func _setup_colliders(node: Node) -> void:
