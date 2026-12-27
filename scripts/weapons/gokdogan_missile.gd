@@ -32,15 +32,29 @@ func _setup_smoke() -> void:
 	pm.color = Color(0.92, 0.92, 0.94, 0.65)
 	_smoke.process_material = pm
 	var q := QuadMesh.new()
-	q.size = Vector2(1.2, 1.2)
+	q.size = Vector2(1.4, 1.4)
 	var m := StandardMaterial3D.new()
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	m.albedo_color = Color(0.94, 0.94, 0.96, 0.55)
+	m.albedo_texture = _make_soft_puff_tex()
+	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	q.material = m
 	_smoke.draw_pass_1 = q
 	add_child(_smoke)
+
+
+func _make_soft_puff_tex() -> ImageTexture:
+	var sz := 64
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var c := Vector2(sz * 0.5 - 0.5, sz * 0.5 - 0.5)
+	for y in range(sz):
+		for x in range(sz):
+			var d := Vector2(x, y).distance_to(c) / (sz * 0.48)
+			var a := exp(-d * d * 4.0) * clampf(1.0 - smoothstep(0.55, 1.0, d), 0.0, 1.0)
+			img.set_pixel(x, y, Color(1.0, 1.0, 1.0, a))
+	return ImageTexture.create_from_image(img)
 
 
 func launch(start_pos: Vector3, start_basis: Basis, carrier_vel: Vector3, lock_target: Node3D) -> void:

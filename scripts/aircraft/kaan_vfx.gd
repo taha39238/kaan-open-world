@@ -20,6 +20,22 @@ var _trail_r: Array[Vector3] = []
 var _trail_imm: ImmediateMesh = null
 var _trail_inst: MeshInstance3D = null
 var _trail_timer: float = 0.0
+var _puff_tex: ImageTexture = null
+
+
+func _get_puff_tex() -> ImageTexture:
+	if _puff_tex:
+		return _puff_tex
+	var sz := 64
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var c := Vector2(sz * 0.5 - 0.5, sz * 0.5 - 0.5)
+	for y in range(sz):
+		for x in range(sz):
+			var d := Vector2(x, y).distance_to(c) / (sz * 0.48)
+			var a := exp(-d * d * 4.0) * clampf(1.0 - smoothstep(0.55, 1.0, d), 0.0, 1.0)
+			img.set_pixel(x, y, Color(1.0, 1.0, 1.0, a))
+	_puff_tex = ImageTexture.create_from_image(img)
+	return _puff_tex
 
 
 func _ready() -> void:
@@ -43,23 +59,14 @@ func _setup_afterburners() -> void:
 		mat.shader = sh
 		mat.set_shader_parameter("flicker_seed", float(side_idx) * 3.17)
 
-		# Tapered open cylinder plume pointing +Z (aft of KAAN in Godot)
-		var cyl := CylinderMesh.new()
-		cyl.top_radius = 0.42
-		cyl.bottom_radius = 0.14
-		cyl.height = 5.4
-		cyl.radial_segments = 16
-		cyl.rings = 8
-		cyl.cap_top = false
-		cyl.cap_bottom = false
+		# Custom SurfaceTool open cone with exact UV.y = 0 (nozzle) -> 1 (plume tip)
+		var cyl := _build_plume_mesh(0.42, 0.06, 5.6, 18, 10)
 
 		var mi := MeshInstance3D.new()
 		mi.mesh = cyl
 		mi.material_override = mat
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		# Rotate cylinder so top (r=0.42, UV.y=0) is at nozzle and bottom extends +Z aft
-		mi.rotation_degrees.x = 90.0
-		mi.position = Vector3(-0.72 if side_idx == 0 else 0.72, 0.02, 12.6)
+		mi.position = Vector3(-0.72 if side_idx == 0 else 0.72, 0.02, 10.1)
 		add_child(mi)
 
 		# Heat haze billboard plane behind exhaust
@@ -89,6 +96,35 @@ func _setup_afterburners() -> void:
 	_ab_light.omni_range = 42.0
 	_ab_light.light_energy = 0.0
 	add_child(_ab_light)
+
+
+func _build_plume_mesh(r_front: float, r_back: float, length: float, segs: int, rings: int) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for ri in range(rings + 1):
+		var v := float(ri) / float(rings)
+		var z := v * length
+		var rad := lerpf(r_front, r_back, v)
+		for si in range(segs + 1):
+			var u := float(si) / float(segs)
+			var ang := u * TAU
+			st.set_uv(Vector2(u, v))
+			st.add_vertex(Vector3(cos(ang) * rad, sin(ang) * rad, z))
+	var stride := segs + 1
+	for ri in range(rings):
+		for si in range(segs):
+			var i0 := ri * stride + si
+			var i1 := i0 + 1
+			var i2 := i0 + stride
+			var i3 := i2 + 1
+			st.add_index(i0)
+			st.add_index(i2)
+			st.add_index(i1)
+			st.add_index(i1)
+			st.add_index(i2)
+			st.add_index(i3)
+	st.generate_normals()
+	return st.commit()
 
 
 func _setup_vapor_cone() -> void:
@@ -145,9 +181,9 @@ func _process(delta: float) -> void:
 	var show_plume := aircraft.engine_on and rpm > 0.35
 	_ab_mesh_l.visible = show_plume
 	_ab_mesh_r.visible = show_plume
-	var len_scale := lerpf(0.35, 1.38, ab_t)
-	_ab_mesh_l.scale = Vector3(1.0, len_scale, 1.0)
-	_ab_mesh_r.scale = Vector3(1.0, len_scale, 1.0)
+	var len_scale := lerpf(0.32, 1.32, ab_t)
+	_ab_mesh_l.scale = Vector3(1.0, 1.0, len_scale)
+	_ab_mesh_r.scale = Vector3(1.0, 1.0, len_scale)
 
 	_ab_mat_l.set_shader_parameter("ab_intensity", ab_t)
 	_ab_mat_l.set_shader_parameter("mil_intensity", mil_t)
@@ -169,7 +205,7 @@ func _process(delta: float) -> void:
 		_vapor_cone.scale = Vector3.ONE * (0.92 + 0.12 * sin(Time.get_ticks_msec() * 0.02))
 
 	# Wingtip condensation trails on high G or high AoA
-	var emit_trail := (not aircraft.on_ground) and aircraft.tas_mps > 85.0 and (absf(aircraft.g_load) > 3.1 or absf(aircraft.aoa_deg) > 10.5)
+	var emit_trail := (not aircraft.on_ground) and aircraft.tas_mps > 95.0 and (absf(aircraft.g_load) > 3.8 or absf(aircraft.aoa_deg) > 12.0)
 	_trail_timer += delta
 	if _trail_timer >= 0.025:
 		_trail_timer = 0.0
@@ -193,8 +229,8 @@ func _rebuild_trails() -> void:
 		_trail_imm.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
 		var n: int = pts.size()
 		for i in range(n):
-			var a := (1.0 - float(i) / float(n - 1)) * 0.42
-			var w := 0.14 + (float(i) / float(n)) * 0.35
+			var a := (1.0 - float(i) / float(n - 1)) * 0.22
+			var w := 0.05 + (float(i) / float(n)) * 0.14
 			var p: Vector3 = pts[i]
 			_trail_imm.surface_set_color(Color(0.95, 0.97, 1.0, a))
 			_trail_imm.surface_add_vertex(p - Vector3(w, 0.0, 0.0))
@@ -226,6 +262,8 @@ func spawn_tire_smoke(world_pos: Vector3) -> void:
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	m.albedo_color = Color(0.88, 0.88, 0.9, 0.42)
+	m.albedo_texture = _get_puff_tex()
+	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	q.material = m
 	p.draw_pass_1 = q
 	get_tree().current_scene.add_child(p)
@@ -265,9 +303,12 @@ func spawn_explosion(world_pos: Vector3, scale_factor: float = 1.0) -> void:
 	fq.size = Vector2(3.5, 3.5)
 	var fm := StandardMaterial3D.new()
 	fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	fm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	fm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	fm.albedo_color = Color(1.0, 0.65, 0.2, 0.9)
+	fm.albedo_texture = _get_puff_tex()
+	fm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	fq.material = fm
 	fire.draw_pass_1 = fq
 	holder.add_child(fire)
@@ -296,6 +337,8 @@ func spawn_explosion(world_pos: Vector3, scale_factor: float = 1.0) -> void:
 	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	sm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	sm.albedo_color = Color(0.18, 0.18, 0.20, 0.68)
+	sm.albedo_texture = _get_puff_tex()
+	sm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	sq.material = sm
 	smoke.draw_pass_1 = sq
 	holder.add_child(smoke)

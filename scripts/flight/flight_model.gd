@@ -72,6 +72,10 @@ var bot_roll: float = 0.0
 var bot_yaw: float = 0.0
 var bot_throttle: float = 0.72
 
+var _has_pending_reset: bool = false
+var _pending_xform: Transform3D = Transform3D.IDENTITY
+var _pending_vel: Vector3 = Vector3.ZERO
+
 # Node refs inside kaan.glb
 var model_root: Node3D = null
 var cockpit_anchor: Node3D = null
@@ -184,10 +188,18 @@ func reset_to_pose(pos: Vector3, yaw_deg: float, speed_mps: float, gear: bool, e
 	autopilot_on = false
 
 	var b := Basis(Vector3.UP, deg_to_rad(yaw_deg))
-	global_transform = Transform3D(b, pos)
-	linear_velocity = -b.z * speed_mps
+	var xf := Transform3D(b, pos)
+	var vel := -b.z * speed_mps
+	global_transform = xf
+	linear_velocity = vel
 	angular_velocity = Vector3.ZERO
 	_prev_vel_y = 0.0
+	_has_pending_reset = true
+	_pending_xform = xf
+	_pending_vel = vel
+	PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, xf)
+	PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY, vel)
+	PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_ANGULAR_VELOCITY, Vector3.ZERO)
 	if camera_ref:
 		camera_ref.snap_immediately()
 
@@ -299,6 +311,11 @@ func _process(delta: float) -> void:
 
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
+	if _has_pending_reset:
+		_has_pending_reset = false
+		state.transform = _pending_xform
+		state.linear_velocity = _pending_vel
+		state.angular_velocity = Vector3.ZERO
 	if GameState.is_paused or GameState.is_photo_mode or GameState.is_replay_mode:
 		state.linear_velocity = Vector3.ZERO
 		state.angular_velocity = Vector3.ZERO

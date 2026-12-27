@@ -14,6 +14,9 @@
 - [x] **M6 — Fotoğraf Modu (F12), 60 sn Tekrar (R), Gece Uçuş İzi (L), Taktik Harita (M) ve Senaryo Menüsü (Esc)**
   - `PhotoModeUI`, `ReplayRecorder` (20 Hz × 1200 kare), `FlightPathRibbon`, `TacticalMapUI`, `PauseMenuUI` eklendi.
   - Doğrulama: `--headless -- --test-m5` → `Loaded SFX count: 17`, `Loaded Radio count: 22`, **Exit 0**.
-
-## Devam Eden Adım
-- [ ] **M7 — Acımasız Görsel Eleştirmen + Acemi Test Pilotu QA ve Tek Tıkla Başlatıcı**
+- [x] **M7 — Acımasız Görsel Eleştirmen + Acemi Test Pilotu QA ve Tek Tıkla Başlatıcı**
+  - `scripts/qa/qa_harness.gd` (`--qa-run`) ile 8 senaryo PNG'si (RTX 3050 6GB Forward+ Vulkan) ve Acemi Test Pilotu (Clumsy Bot) doğrulaması tamamlandı.
+  - Görsel düzeltmeler uygulandı ve doğrulandı: MFD/HUD UV tersliği düzeltildi, Photo Mode'da HUD gizlendi, bulut ve deniz shader'larındaki kare grid artefaktları quintic C2 gürültüsü ile giderildi, art yakıcı konisi + yumuşak partikül dokuları yenilendi, `PhysicsServer3D` ile senaryo ışınlanma reset'i düzeltildi.
+  - Doğrulama metrikleri (`--qa-run`, **Exit 0**): `FPS: 57.4`, `Max Cam Switch: 16.7 ms`, `Static RAM: 104.2 MB`, 8 QA PNG'sinin tamamında (`1920x1055`) `magenta=0.0000%`.
+  - Clumsy Bot sonuçları: High-G (`Peak G=10.71 | Peak Blackout=0.68 | Recovered Blackout=0.00`), Motor Kesme/Yeniden Başlatma (`RPM off=0.34 -> RPM on=0.68`), Gemi İnişi (`score: 100`, `"TCG ANADOLU — MÜKEMMEL İNİŞ! (3. TEL)"`, `sink_mps: 0.0165`, `centerline_err_m: 0.067`).
+  - Tek tıkla başlatıcı eklendi: `C:\Dev\KAAN_OpenWorld\KAAN_Oyna.bat` (veya doğrudan `C:\Dev\Tools\Godot\Godot_v4.8-stable_win64.exe --path C:\Dev\KAAN_OpenWorld`).

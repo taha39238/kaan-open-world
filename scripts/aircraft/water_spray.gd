@@ -53,17 +53,30 @@ func _setup_spray_particles() -> void:
 	_spray_particles.process_material = pmat
 
 	var quad := QuadMesh.new()
-	quad.size = Vector2(2.6, 2.6)
+	quad.size = Vector2(3.2, 3.2)
 	var smat := StandardMaterial3D.new()
 	smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	smat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	smat.albedo_color = Color(0.90, 0.96, 1.0, 0.36)
+	smat.albedo_color = Color(0.92, 0.97, 1.0, 0.45)
+	smat.albedo_texture = _make_soft_puff_tex()
 	smat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	quad.material = smat
 	_spray_particles.draw_pass_1 = quad
 
 	add_child(_spray_particles)
+
+
+func _make_soft_puff_tex() -> ImageTexture:
+	var sz := 64
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var c := Vector2(sz * 0.5 - 0.5, sz * 0.5 - 0.5)
+	for y in range(sz):
+		for x in range(sz):
+			var d := Vector2(x, y).distance_to(c) / (sz * 0.48)
+			var a := exp(-d * d * 4.2) * clampf(1.0 - smoothstep(0.55, 1.0, d), 0.0, 1.0)
+			img.set_pixel(x, y, Color(1.0, 1.0, 1.0, a))
+	return ImageTexture.create_from_image(img)
 
 
 func update_spray(delta: float, aircraft_pos: Vector3, forward_dir: Vector3, speed_mps: float, terrain_h: float) -> void:

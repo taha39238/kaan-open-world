@@ -254,6 +254,8 @@ func bind_aircraft(kaan: KaanAircraft, cam: AircraftCamera) -> void:
 		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		mat.albedo_texture = _3d_vp.get_texture()
+		mat.uv1_scale = Vector3(1.0, -1.0, 1.0)
+		mat.uv1_offset = Vector3(0.0, 1.0, 0.0)
 		kaan.hud_glass_mesh.material_override = mat
 
 	# Bind 3 MFD screens
@@ -265,6 +267,7 @@ func bind_aircraft(kaan: KaanAircraft, cam: AircraftCamera) -> void:
 
 func set_ui_hidden(hidden: bool) -> void:
 	_hide_ui = hidden
+	visible = not hidden
 	_2d_canvas.queue_redraw()
 
 

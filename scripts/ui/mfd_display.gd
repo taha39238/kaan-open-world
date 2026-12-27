@@ -148,6 +148,8 @@ func setup(kaan: KaanAircraft) -> void:
 			var mat := StandardMaterial3D.new()
 			mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 			mat.albedo_texture = vp.get_texture()
+			mat.uv1_scale = Vector3(1.0, -1.0, 1.0)
+			mat.uv1_offset = Vector3(0.0, 1.0, 0.0)
 			mesh_inst.material_override = mat
 
 		if p_idx == 0:

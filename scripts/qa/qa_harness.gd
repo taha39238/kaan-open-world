@@ -35,23 +35,26 @@ func run_full_qa(world: WorldController) -> void:
 	await _step_frames(55)
 	await _save_shot("03_water_spray_low.png")
 
-	# 4. Shot 04: Close Afterburner shock diamonds + heat haze
+	# 4. Shot 04: Close Afterburner shock diamonds + heat haze (3/4 rear angle via ORBIT)
 	kaan.reset_to_pose(cr + Vector3(-2600.0, 1150.0, 2400.0), -25.0, 290.0, false, true)
-	cam.set_mode(AircraftCamera.Mode.TAIL_CLOSE)
+	cam.set_mode(AircraftCamera.Mode.ORBIT)
+	cam._orbit_yaw = 0.68
+	cam._orbit_pitch = 0.24
+	cam._orbit_dist = 18.0
 	kaan.bot_throttle = 1.20
-	kaan.bot_pitch = 0.12
-	kaan.bot_roll = -0.18
-	await _step_frames(40)
+	kaan.bot_pitch = 0.06
+	kaan.bot_roll = -0.12
+	await _step_frames(38)
 	await _save_shot("04_afterburner_closeup.png")
 
-	# 5. Shot 05: TCG Anadolu carrier approach (gear & flaps down)
+	# 5. Shot 05: TCG Anadolu carrier approach (gear & flaps down, carrier right ahead!)
 	world.apply_scenario(GameState.Scenario.CARRIER_APPROACH)
 	cam.set_mode(AircraftCamera.Mode.CHASE)
-	kaan.reset_to_pose(cr + Vector3(-2.5, 58.0, 560.0), 0.0, 76.0, true, true)
-	kaan.bot_throttle = 0.52
-	kaan.bot_pitch = 0.02
+	kaan.reset_to_pose(cr + Vector3(-2.5, 48.0, 380.0), 0.0, 74.0, true, true)
+	kaan.bot_throttle = 0.45
+	kaan.bot_pitch = -0.02
 	kaan.bot_roll = 0.0
-	await _step_frames(25)
+	await _step_frames(22)
 	await _save_shot("05_tcg_anadolu_approach.png")
 
 	# 6. Shot 06: Target Drone Lock + Gokdogan Missile Launch & Intercept
@@ -62,13 +65,13 @@ func run_full_qa(world: WorldController) -> void:
 		var d0 := drones[0] as TargetDrone
 		var d_fwd := -d0.global_transform.basis.z
 		var yaw_d := rad_to_deg(atan2(-d_fwd.x, -d_fwd.z))
-		kaan.reset_to_pose(d0.global_position - d_fwd * 900.0 + Vector3(0, 18, 0), yaw_d, 250.0, false, true)
+		kaan.reset_to_pose(d0.global_position - d_fwd * 620.0 + Vector3(0, 10, 0), yaw_d, 250.0, false, true)
 		kaan.locked_target = d0
 		kaan.lock_progress = 1.0
 		kaan.bot_throttle = 1.05
 		await _step_frames(6)
 		kaan._try_fire_missile()
-		await _step_frames(28)
+		await _step_frames(18)
 	await _save_shot("06_combat_missile.png")
 
 	# 7. Shot 07: Night flight, afterburner glow, carrier deck lights, sky ribbon

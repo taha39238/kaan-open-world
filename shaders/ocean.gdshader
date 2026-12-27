@@ -10,28 +10,34 @@ uniform float wind_speed = 1.0;
 varying vec3 v_world_pos;
 
 float hash21(vec2 p) {
-	p = fract(p * vec2(127.1, 311.7));
-	p += dot(p, p + 34.23);
-	return fract(p.x * p.y);
+	vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
 }
 
+// Quintic C2-continuous noise (eliminates grid lines at 10m sea skimming)
 float noise2(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
+	vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
 	float a = hash21(i);
 	float b = hash21(i + vec2(1.0, 0.0));
 	float c = hash21(i + vec2(0.0, 1.0));
 	float d = hash21(i + vec2(1.0, 1.0));
-	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
 float wave_height(vec2 p, float t) {
 	float h = 0.0;
-	h += noise2(p * 0.032 + vec2(t * 0.42, t * 0.28)) * 0.50;
-	h += noise2(p * 0.085 + vec2(-t * 0.55, t * 0.35)) * 0.28;
-	h += noise2(p * 0.240 + vec2(t * 0.72, -t * 0.61)) * 0.14;
-	h += noise2(p * 0.750 + vec2(-t * 1.15, -t * 0.90)) * 0.08;
+	mat2 rot = mat2(vec2(0.80, -0.60), vec2(0.60, 0.80));
+	vec2 p1 = p * 0.032 + vec2(t * 0.42, t * 0.28);
+	vec2 p2 = (rot * p) * 0.082 + vec2(-t * 0.55, t * 0.35);
+	vec2 p3 = (rot * rot * p) * 0.215 + vec2(t * 0.72, -t * 0.61);
+	vec2 p4 = p * 0.620 + vec2(-t * 1.05, -t * 0.85);
+	h += noise2(p1) * 0.48;
+	h += noise2(p2) * 0.28;
+	h += noise2(p3) * 0.16;
+	h += noise2(p4) * 0.08;
 	return h;
 }
 

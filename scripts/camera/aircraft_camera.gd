@@ -174,8 +174,8 @@ func _update_transform(delta: float, telemetry: Dictionary) -> void:
 	elif mode == Mode.CHASE:
 		near = 0.25
 		var speed_mps: float = float(telemetry.get("tas_mps", 160.0))
-		var dist := lerpf(19.0, 22.8, clampf((speed_mps - 100.0) / 350.0, 0.0, 1.0))
-		var desired_pos := ac_pos - fwd * dist + up * 4.1
+		var dist := lerpf(16.2, 19.8, clampf((speed_mps - 100.0) / 350.0, 0.0, 1.0))
+		var desired_pos := ac_pos - fwd * dist + up * 3.25
 		# Prevent chase camera from clipping below terrain or ocean
 		if GameState.world_ref and GameState.world_ref.terrain:
 			var floor_y := maxf(0.0, GameState.world_ref.terrain.get_height_at(desired_pos.x, desired_pos.z)) + 2.0
