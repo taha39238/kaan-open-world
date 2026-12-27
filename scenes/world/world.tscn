@@ -1,4 +1,4 @@
-[gd_scene load_steps=11 format=3]
+[gd_scene load_steps=16 format=3]
 
 [ext_resource type="Script" path="res://scripts/world/world_controller.gd" id="1_wc"]
 [ext_resource type="Script" path="res://scripts/world/turkey_terrain.gd" id="2_tt"]
@@ -10,6 +10,11 @@
 [ext_resource type="Script" path="res://scripts/camera/aircraft_camera.gd" id="8_cam"]
 [ext_resource type="PackedScene" path="res://scenes/ui/hud.tscn" id="9_hud"]
 [ext_resource type="Script" path="res://scripts/weapons/cannon_system.gd" id="10_can"]
+[ext_resource type="Script" path="res://scripts/flight/replay_recorder.gd" id="11_rep"]
+[ext_resource type="Script" path="res://scripts/world/flight_path_ribbon.gd" id="12_rib"]
+[ext_resource type="Script" path="res://scripts/ui/photo_mode.gd" id="13_pm"]
+[ext_resource type="Script" path="res://scripts/ui/tactical_map.gd" id="14_tm"]
+[ext_resource type="Script" path="res://scripts/ui/pause_menu.gd" id="15_ps"]
 
 [node name="World" type="Node3D"]
 script = ExtResource("1_wc")
@@ -42,4 +47,19 @@ script = ExtResource("10_can")
 
 [node name="MissilesRoot" type="Node3D" parent="."]
 
+[node name="ReplayRecorder" type="Node" parent="."]
+script = ExtResource("11_rep")
+
+[node name="FlightPathRibbon" type="Node3D" parent="."]
+script = ExtResource("12_rib")
+
 [node name="CockpitHUD" parent="." instance=ExtResource("9_hud")]
+
+[node name="PhotoModeUI" type="CanvasLayer" parent="."]
+script = ExtResource("13_pm")
+
+[node name="TacticalMapUI" type="CanvasLayer" parent="."]
+script = ExtResource("14_tm")
+
+[node name="PauseMenuUI" type="CanvasLayer" parent="."]
+script = ExtResource("15_ps")

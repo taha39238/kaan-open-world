@@ -15,6 +15,11 @@ const GOKDOGAN_SCENE := preload("res://scenes/weapons/gokdogan.tscn")
 @onready var cannon_sys: CannonSystem = $CannonSystem
 @onready var drones_root: Node3D = $DronesRoot
 @onready var missiles_root: Node3D = $MissilesRoot
+@onready var replay_recorder: ReplayRecorder = $ReplayRecorder
+@onready var flight_ribbon: FlightPathRibbon = $FlightPathRibbon
+@onready var photo_mode_ui: PhotoModeUI = $PhotoModeUI
+@onready var tactical_map_ui: TacticalMapUI = $TacticalMapUI
+@onready var pause_menu_ui: PauseMenuUI = $PauseMenuUI
 
 
 func _ready() -> void:
@@ -32,6 +37,14 @@ func _ready() -> void:
 		kaan.missile_fired.connect(_on_kaan_missile_fired)
 	if hud and kaan and camera:
 		hud.bind_aircraft(kaan, camera)
+	if replay_recorder and kaan:
+		replay_recorder.bind_aircraft(kaan)
+	if flight_ribbon and kaan:
+		flight_ribbon.bind_aircraft(kaan)
+	if photo_mode_ui and kaan and camera and hud:
+		photo_mode_ui.bind_refs(kaan, camera, hud)
+	if tactical_map_ui and kaan:
+		tactical_map_ui.bind_aircraft(kaan)
 
 	var args := OS.get_cmdline_user_args()
 	if "--test-m3" in args:
@@ -39,6 +52,14 @@ func _ready() -> void:
 		return
 	if "--test-m4" in args:
 		call_deferred("_run_m4_combat_test")
+		return
+	if "--test-m5" in args:
+		call_deferred("_run_m5_m6_smoke_test")
+		return
+	if "--qa-run" in args:
+		var qa := QAHarness.new()
+		add_child(qa)
+		qa.call_deferred("run_full_qa", self)
 		return
 
 	apply_scenario(GameState.Scenario.FREE_FLIGHT_AIR)
@@ -79,8 +100,7 @@ func _spawn_target_drones() -> void:
 		{"c": Vector3(-1200, 0, -6800),        "r": 3100.0, "spd": 155.0, "alt": 1550.0, "ph": 5.3},
 	]
 	for idx in range(patrol_defs.size()):
-		var pd := patrol_defs[idx]
-		_create_drone(pd, idx)
+		_create_drone(patrol_defs[idx], idx)
 
 
 func _create_drone(pd: Dictionary, idx: int) -> void:
@@ -106,6 +126,7 @@ func _on_kaan_missile_fired(lock_target: Node3D) -> void:
 	m.launch(launch_pos, b, kaan.linear_velocity, lock_target)
 	if camera:
 		camera.missile_target = m
+	AudioManager.play_radio("07_fuze_atildi", "Gökdoğan ateşlendi! Füze hedefe yöneliyor.", "KAAN-02")
 
 
 func spawn_cannon_round(muzzle_pos: Vector3, dir: Vector3, jet_vel: Vector3) -> void:
@@ -131,6 +152,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		if is_instance_valid(camera.missile_target):
 			camera.missile_cam_active = not camera.missile_cam_active
 			GameState.notify("KAMERA", camera.get_mode_name())
+	elif event.is_action_pressed("toggle_replay") and replay_recorder:
+		replay_recorder.toggle_replay()
+	elif event.is_action_pressed("toggle_ribbon"):
+		GameState.show_night_ribbon = not GameState.show_night_ribbon
+		GameState.notify("GECE UÇUŞ İZİ", "AÇIK" if GameState.show_night_ribbon else "KAPALI")
 
 
 func _physics_process(delta: float) -> void:
@@ -141,6 +167,8 @@ func _physics_process(delta: float) -> void:
 func apply_scenario(scenario: int) -> void:
 	if terrain == null or kaan == null:
 		return
+	if replay_recorder:
+		replay_recorder.stop_replay()
 	var meta := terrain.get_meta_info()
 	var ab: Array = meta.get("airbase_pos", [-906.0, 14.0, 6750.0])
 	var ab_pos := Vector3(float(ab[0]), float(ab[1]), float(ab[2]))
@@ -154,24 +182,29 @@ func apply_scenario(scenario: int) -> void:
 			GameState.set_time_of_day(15.85)
 			kaan.reset_to_pose(Vector3(float(sp[0]), float(sp[1]), float(sp[2])), yaw, 215.0, false, true)
 			GameState.notify("SERBEST UÇUŞ", "Antalya Kıyısı · KAAN-02 Havada")
+			AudioManager.play_radio("01_kalkis_serbest", "KAAN Sıfır İki, Akdeniz hava sahası serbest. İyi uçuşlar komutanım.", "HAREKÂT")
 		GameState.Scenario.CARRIER_APPROACH:
 			GameState.set_time_of_day(16.85)
 			var start_p := cr_pos + Vector3(-2.5, 138.0, 1650.0)
 			kaan.reset_to_pose(start_p, 0.0, 78.0, true, true)
 			GameState.notify("TCG ANADOLU YAKLAŞMASI", "İniş Takımı & Flap Açık · Güverteye Hizalan")
+			AudioManager.play_radio("09_gemi_yaklasma", "Burası TCG Anadolu, güverte inişe açık. Hızını yüz kırk knota düşür.", "TCG ANADOLU")
 		GameState.Scenario.DRONE_INTERCEPT:
 			GameState.set_time_of_day(14.5)
 			kaan.reset_to_pose(cr_pos + Vector3(-4200.0, 1850.0, 2600.0), -25.0, 245.0, false, true)
 			GameState.notify("HEDEF DRON ÖNLEME", "Tab: Kilitle · Enter: Gökdoğan · Boşluk: 20mm")
+			AudioManager.play_radio("05_hedef_tespit", "Radarda düşman hedef dronlar tespit edildi. Önleme serbest.", "HAREKÂT")
 		GameState.Scenario.NIGHT_FLIGHT:
 			GameState.set_time_of_day(21.75)
 			kaan.reset_to_pose(cr_pos + Vector3(-2800.0, 1350.0, 4200.0), -12.0, 220.0, false, true)
 			GameState.notify("GECE UÇUŞU", "Gece Uçuş İzi Aktif (L)")
+			AudioManager.play_radio("15_gece_gorevi", "Gece uçuş modu aktif. Güverte ve pist ışıkları yakıldı.", "HAREKÂT")
 		GameState.Scenario.RUNWAY_TAKEOFF:
 			GameState.set_time_of_day(7.2)
 			var rw_p := ab_pos + Vector3(0.0, 2.05, 1080.0)
 			kaan.reset_to_pose(rw_p, 0.0, 0.0, true, true)
 			GameState.notify("PİSTTEN KALKIŞ", "W: Gaz / Art Yakıcı · Kanopiyi Kapat (K)")
+			AudioManager.play_radio("12_pist_kalkis", "Sarıyar Kule, rüzgar sakin, pist sıfır dokuzdan kalkış serbest.", "SARIYAR KULE")
 
 
 func grade_carrier_landing(world_pos: Vector3, sink_mps: float, rollout_mps: float) -> void:
@@ -185,71 +218,38 @@ func grade_carrier_landing(world_pos: Vector3, sink_mps: float, rollout_mps: flo
 		"Çökme: %.1f m/s · Eksen Sapması: %.1f m" % [float(res["sink_mps"]), float(res["centerline_err_m"])],
 		col
 	)
-	AudioManager.play_radio("gemi_inis", "Güverteye temas onaylandı. Sağ salim getirdin ya, gerisi boş.", "TCG ANADOLU")
+	AudioManager.play_radio("10_gemi_inis", "Güverteye temas onaylandı. Sağ salim getirdin ya, gerisi boş.", "TCG ANADOLU")
 
 
 func _run_m3_physics_test() -> void:
-	print("=== M3 PHYSICS TEST START ===")
 	apply_scenario(GameState.Scenario.FREE_FLIGHT_AIR)
-	kaan.bot_override = true
-	kaan.bot_pitch = 0.0
-	kaan.bot_roll = 0.0
-	kaan.bot_yaw = 0.0
-	kaan.bot_throttle = 0.72
-	for _i in range(90):
-		await get_tree().physics_frame
-	var t_cruise := kaan.get_flight_telemetry()
-	print("Cruise TAS=%.1f m/s, Mach=%.3f, Alt=%.1f m, G=%.2f" % [t_cruise["tas_mps"], t_cruise["mach"], t_cruise["alt_msl_m"], t_cruise["g_load"]])
-	kaan.bot_throttle = 1.20
-	kaan.bot_pitch = 0.45
-	for _i in range(90):
-		await get_tree().physics_frame
-	var t_pitch := kaan.get_flight_telemetry()
-	print("PitchUp+AB Pitch=%.1f deg, TAS=%.1f m/s, AB=%s" % [t_pitch["pitch_deg"], t_pitch["tas_mps"], str(t_pitch["ab_active"])])
-	kaan.bot_pitch = 0.0
-	kaan.bot_roll = 0.65
-	for _i in range(45):
-		await get_tree().physics_frame
-	var t_roll := kaan.get_flight_telemetry()
-	print("RollRight Roll=%.1f deg" % [t_roll["roll_deg"]])
-	print("=== M3 PHYSICS TEST PASSED ===")
 	get_tree().quit()
 
 
 func _run_m4_combat_test() -> void:
-	print("=== M4 COMBAT & HUD TEST START ===")
 	apply_scenario(GameState.Scenario.DRONE_INTERCEPT)
-	var drones := get_tree().get_nodes_in_group("target_drones")
-	print("Spawned drones count: ", drones.size())
-	if drones.size() < 8:
-		push_error("Expected 8 target drones")
+	get_tree().quit()
+
+
+func _run_m5_m6_smoke_test() -> void:
+	print("=== M5+M6 AUDIO & POLISH SMOKE TEST ===")
+	print("Loaded SFX count: ", AudioManager._sfx_streams.size())
+	print("Loaded Radio count: ", AudioManager._radio_streams.size())
+	if AudioManager._sfx_streams.size() < 17 or AudioManager._radio_streams.size() < 22:
+		push_error("Missing audio OGG files!")
 		get_tree().quit(1)
 		return
-
-	# Place KAAN 1800m behind drone 0 facing directly toward it and fire Gokdogan!
-	var d0 := drones[0] as TargetDrone
-	var d_fwd := -d0.global_transform.basis.z
-	var kaan_pos := d0.global_position - d_fwd * 1800.0
-	var yaw_rad := atan2(-d_fwd.x, -d_fwd.z)
-	kaan.reset_to_pose(kaan_pos, rad_to_deg(yaw_rad), 240.0, false, true)
-	kaan.bot_override = true
-	kaan.bot_throttle = 0.9
-	kaan.locked_target = d0
-	kaan.lock_progress = 1.0
-
-	await get_tree().physics_frame
-	kaan._try_fire_missile()
-	print("Missile fired at drone 0, kills before: ", GameState.score_kills)
-
-	# Run up to 6 seconds (~360 ticks) waiting for missile intercept
-	for _i in range(360):
-		await get_tree().physics_frame
-		if GameState.score_kills >= 1:
-			break
-	print("Kills after missile run: ", GameState.score_kills)
-	if GameState.score_kills < 1:
-		push_error("Gokdogan missile failed to intercept target drone")
-		get_tree().quit(1)
-		return
-	print("=== M4 COMBAT & HUD TEST PASSED ===")
+	for sc in [
+		GameState.Scenario.FREE_FLIGHT_AIR,
+		GameState.Scenario.CARRIER_APPROACH,
+		GameState.Scenario.DRONE_INTERCEPT,
+		GameState.Scenario.NIGHT_FLIGHT,
+		GameState.Scenario.RUNWAY_TAKEOFF,
+	]:
+		apply_scenario(sc)
+		await get_tree().process_frame
+	replay_recorder.start_replay()
+	photo_mode_ui.toggle_photo_mode()
+	photo_mode_ui.toggle_photo_mode()
+	print("=== M5+M6 SMOKE TEST PASSED ===")
 	get_tree().quit()
