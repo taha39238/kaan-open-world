@@ -3,6 +3,7 @@ extends Node3D
 
 var _night_lights: Array[OmniLight3D] = []
 var _deck_body: StaticBody3D = null
+var _wake_mat: ShaderMaterial = null
 
 
 func _ready() -> void:
@@ -12,11 +13,22 @@ func _ready() -> void:
 	GameState.time_of_day_changed.connect(_update_lights)
 
 
+func _get_wake_material() -> ShaderMaterial:
+	if _wake_mat == null:
+		_wake_mat = ShaderMaterial.new()
+		_wake_mat.shader = load("res://shaders/ship_wake.gdshader")
+		_wake_mat.set_shader_parameter("speed_uv", 0.24)
+	return _wake_mat
+
+
 func _setup_colliders(node: Node) -> void:
 	for child in node.get_children():
 		if child is MeshInstance3D:
 			var mi := child as MeshInstance3D
 			var n := mi.name
+			if n == "CarrierWake":
+				mi.material_override = _get_wake_material()
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			if n == "FlightDeck" or n == "Hull" or n.begins_with("Island"):
 				mi.create_trimesh_collision()
 				for sc in mi.get_children():

@@ -25,14 +25,12 @@ def _draw_turkish_flag(draw: ImageDraw.ImageDraw, cx: int, cy: int, h: int):
     w = int(h * 1.5)
     x0, y0 = cx - w // 2, cy - h // 2
     draw.rectangle([x0, y0, x0 + w, y0 + h], fill=(212, 16, 36))
-    # Crescent
     ocx, ocy = x0 + int(w * 0.36), cy
     r_out = max(4, int(h * 0.25))
     r_in = max(3, int(h * 0.20))
     draw.ellipse([ocx - r_out, ocy - r_out, ocx + r_out, ocy + r_out], fill=(242, 244, 246))
     icx = ocx + max(2, int(h * 0.07))
     draw.ellipse([icx - r_in, ocy - r_in, icx + r_in, ocy + r_in], fill=(212, 16, 36))
-    # Star
     scx = x0 + int(w * 0.62)
     sr_out = max(3, int(h * 0.125))
     sr_in = max(2, int(h * 0.05))
@@ -45,7 +43,6 @@ def _draw_turkish_flag(draw: ImageDraw.ImageDraw, cx: int, cy: int, h: int):
 
 
 def _draw_turaf_roundel(draw: ImageDraw.ImageDraw, cx: int, cy: int, s: int):
-    # Turkish Air Force square-in-square roundel (red outer, white inner, red core)
     h = s // 2
     draw.rectangle([cx - h, cy - h, cx + h, cy + h], fill=(200, 22, 38))
     h2 = int(h * 0.64)
@@ -54,113 +51,183 @@ def _draw_turaf_roundel(draw: ImageDraw.ImageDraw, cx: int, cy: int, s: int):
     draw.rectangle([cx - h3, cy - h3, cx + h3, cy + h3], fill=(200, 22, 38))
 
 
+def _meter_to_px(x_m: float, y_m: float, W: int):
+    """Map aircraft coordinates (X in [-7.0..+7.0], Y in [-10.5..+10.5]) to 4K PIL pixels."""
+    u = (x_m + 7.0) / 14.0
+    v = (y_m + 10.5) / 21.0
+    return int(round(u * (W - 1))), int(round((1.0 - v) * (W - 1)))
+
+
+def _draw_sym_polygon(draw, pts_xy_meters, fill_col, W: int, outline_col=None, width=2):
+    """Draw mirrored left/right polygon in aircraft meter space."""
+    for sx in (-1.0, 1.0):
+        px_pts = [_meter_to_px(sx * xm, ym, W) for xm, ym in pts_xy_meters]
+        draw.polygon(px_pts, fill=fill_col, outline=outline_col, width=width)
+
+
 def build_kaan_textures():
     """
-    UV layout convention used by blender_build_kaan.py:
-      - Fuselage & Wings mapped cleanly onto [0..1, 0..1] planar/box projection where:
-        U in [0.05..0.95], V in [0.05..0.95] across fuselage/wings
-        Special UV bands:
-          V in [0.00..0.15]: Exhaust metallic titanium & dark intake
-          V in [0.85..1.00]: Twin vertical tail outer face (with Turkish flag + 02 stencil)
-    Wait: simpler & razor-sharp: we assign clean dedicated materials in Blender using
-    a unified 2048x2048 fuselage+wing texture + separate material slots for:
-      - Fuselage/Wing stealth camo with panel lines & normal map (planar top/side UV)
-      - Tail insignia decal / panel (UV mapped 0..1 on outer fin faces!)
-      - Exhaust Titanium (metallic/rough PBR)
-      - Canopy Tinted Gold-Smoke Glass
-      - Cockpit Dark Matte + Illuminated accents
-    Splitting crisp decals onto clean UV-mapped tail/fuselage regions ensures zero stretching!
+    Generate 4096x4096 PBR livery aligned 1:1 to KAAN meters (X=[-7..+7], Y=[-10.5..+10.5]),
+    2048x2048 tail fin texture, and 1024x1024 heat-tempered F110 titanium nozzle PBR textures.
     """
-    W = 2048
+    W = 4096
     rng = np.random.default_rng(42)
-    # Base Have Glass V stealth grey with subtle tonal noise
-    noise = rng.normal(0.0, 2.5, (W, W)).astype(np.float32)
+    noise = rng.normal(0.0, 2.2, (W, W)).astype(np.float32)
     base = np.zeros((W, W, 3), dtype=np.float32)
-    base[:, :, 0] = 86.0 + noise
-    base[:, :, 1] = 93.0 + noise
-    base[:, :, 2] = 100.0 + noise
-
-    # Subtle 2-tone splinter stealth camouflage regions
-    yy, xx = np.mgrid[0:W, 0:W]
-    splinter = (
-        ((xx * 0.55 + yy * 0.82) % 900 < 360) ^ ((xx * -0.35 + yy * 0.65) % 1100 < 410)
-    )
-    base[splinter] -= 14.0
-
-    # Normal height field for panel lines
-    height = np.full((W, W), 128.0, dtype=np.float32)
+    # TUSAŞ KAAN Prototype Have-Glass V satin air-superiority grey
+    base[:, :, 0] = 108.0 + noise
+    base[:, :, 1] = 115.0 + noise
+    base[:, :, 2] = 124.0 + noise
 
     img = Image.fromarray(base.clip(0, 255).astype(np.uint8), mode="RGB")
     draw = ImageDraw.Draw(img)
-    h_img = Image.fromarray(height.astype(np.uint8), mode="L")
+    h_img = Image.new("L", (W, W), 128)
     h_draw = ImageDraw.Draw(h_img)
+    rough_img = Image.new("L", (W, W), 118)
+    r_draw = ImageDraw.Draw(rough_img)
+    metal_img = Image.new("L", (W, W), 58)
+    m_draw = ImageDraw.Draw(metal_img)
 
-    # Panel grid lines & sawtooth stealth seams
-    for y in range(64, W, 160):
-        draw.line([(0, y), (W, y)], fill=(54, 59, 66), width=3)
-        h_draw.line([(0, y), (W, y)], fill=40, width=3)
-    for x in range(96, W, 192):
-        draw.line([(x, 0), (x, W)], fill=(56, 61, 68), width=3)
-        h_draw.line([(x, 0), (x, W)], fill=45, width=3)
+    dark_camo = (78, 86, 96)
+    mid_camo = (94, 102, 112)
+    ram_trim = (62, 68, 76)
+    seam_col = (46, 51, 58)
 
-    # Access hatch rectangles & subtle rivets
-    for gy in range(140, W - 180, 320):
-        for gx in range(180, W - 180, 384):
-            draw.rectangle([gx, gy, gx + 96, gy + 58], outline=(48, 53, 59), width=2)
-            h_draw.rectangle([gx, gy, gx + 96, gy + 58], outline=30, width=2)
-            # Small maintenance stencil ticks
-            draw.line([(gx + 10, gy + 12), (gx + 34, gy + 12)], fill=(120, 126, 134), width=2)
+    # 1. Symmetric Two-Tone Geometric Stealth Splinter Camouflage
+    _draw_sym_polygon(draw, [(0.0, 6.2), (1.35, 4.4), (2.25, 2.2), (0.85, 0.2), (0.0, 1.5)], dark_camo, W)
+    _draw_sym_polygon(draw, [(1.9, 1.8), (4.85, -0.5), (4.15, -2.9), (1.55, -2.0)], dark_camo, W)
+    _draw_sym_polygon(draw, [(0.0, -2.4), (1.45, -3.5), (1.75, -6.4), (0.45, -7.8), (0.0, -7.2)], dark_camo, W)
+    _draw_sym_polygon(draw, [(4.7, -2.2), (6.7, -3.6), (6.7, -4.6), (3.8, -3.9)], mid_camo, W)
+    _draw_sym_polygon(draw, [(1.6, -7.0), (4.35, -8.7), (4.35, -9.8), (1.45, -9.4)], dark_camo, W)
 
-    # Wing roundels (centered inside left & right diamond wings)
-    _draw_turaf_roundel(draw, 426, 1170, 104)
-    _draw_turaf_roundel(draw, 1622, 1170, 104)
+    # Dark RAM leading-edge stealth trim along wing & stabilator edges
+    _draw_sym_polygon(draw, [(1.45, 3.25), (6.75, -2.05), (6.75, -2.38), (1.45, 2.82)], ram_trim, W)
+    _draw_sym_polygon(draw, [(1.45, -7.20), (4.35, -8.78), (4.35, -9.00), (1.45, -7.48)], ram_trim, W)
 
-    img.save(TEX_DIR / "kaan_albedo.png")
+    # Sawtooth radome collar strip around y = 8.9m
+    saw_pts = []
+    for k in range(13):
+        xm = -0.65 + (1.30 * k / 12.0)
+        ym = 8.90 + (0.22 if k % 2 == 0 else -0.14)
+        saw_pts.append(_meter_to_px(xm, ym, W))
+    draw.line(saw_pts, fill=seam_col, width=5)
+    h_draw.line(saw_pts, fill=35, width=6)
 
-    # Roughness map (matte stealth RAM ~0.52, panel seams rougher)
-    h_arr = np.asarray(h_img, dtype=np.float32)
-    rough = np.full((W, W), 132.0, dtype=np.float32)
-    rough[splinter] = 116.0
-    rough[h_arr < 100] = 190.0
-    Image.fromarray(rough.clip(0, 255).astype(np.uint8), mode="L").save(TEX_DIR / "kaan_roughness.png")
+    # 2. Panel lines & weapon bay sawtooth hatches (symmetric & clean)
+    for xm in [-2.8, -1.65, -0.82, 0.0, 0.82, 1.65, 2.8]:
+        p0 = _meter_to_px(xm, 9.2, W)
+        p1 = _meter_to_px(xm, -9.6, W)
+        draw.line([p0, p1], fill=seam_col, width=3)
+        h_draw.line([p0, p1], fill=48, width=4)
+        r_draw.line([p0, p1], fill=175, width=4)
 
-    # Metallic map (Have Glass RAM has faint metallic sheen ~0.18)
-    metal = np.full((W, W), 48.0, dtype=np.float32)
-    metal[splinter] = 62.0
-    Image.fromarray(metal.clip(0, 255).astype(np.uint8), mode="L").save(TEX_DIR / "kaan_metallic.png")
+    for ym in [8.1, 6.8, 5.2, 3.4, 1.6, -0.2, -2.0, -3.8, -5.6, -7.4, -8.6]:
+        p0 = _meter_to_px(-6.8, ym, W)
+        p1 = _meter_to_px(6.8, ym, W)
+        draw.line([p0, p1], fill=seam_col, width=3)
+        h_draw.line([p0, p1], fill=48, width=4)
+        r_draw.line([p0, p1], fill=175, width=4)
 
-    # Normal map from panel height field
-    gy_h, gx_h = np.gradient(h_arr / 255.0)
-    nx = np.clip((-gx_h * 3.5) * 0.5 + 0.5, 0.0, 1.0) * 255.0
-    ny = np.clip((-gy_h * 3.5) * 0.5 + 0.5, 0.0, 1.0) * 255.0
-    nz = np.full((W, W), 250.0, dtype=np.float32)
+    # Crisp sawtooth ventral & dorsal avionics access hatches + metallic fasteners
+    hatch_boxes = [
+        (-0.55, 2.2, 0.55, -2.2),
+        (-0.95, -2.8, -0.35, -5.8),
+        (0.35, -2.8, 0.95, -5.8),
+        (-3.2, -1.2, -2.1, -2.6),
+        (2.1, -1.2, 3.2, -2.6),
+    ]
+    for x0m, y0m, x1m, y1m in hatch_boxes:
+        x0p, y0p = _meter_to_px(x0m, y0m, W)
+        x1p, y1p = _meter_to_px(x1m, y1m, W)
+        draw.rectangle([x0p, y0p, x1p, y1p], outline=(40, 44, 52), width=4)
+        h_draw.rectangle([x0p, y0p, x1p, y1p], outline=30, width=4)
+        # Subtle panel corner fasteners
+        for fx, fy in [(x0p + 12, y0p + 12), (x1p - 12, y0p + 12), (x0p + 12, y1p - 12), (x1p - 12, y1p - 12)]:
+            draw.ellipse([fx - 3, fy - 3, fx + 3, fy + 3], fill=(145, 150, 158))
+
+    # Wing flap / aileron hinge lines cleanly aligned to Wing Y coordinates
+    for sx in (-1.0, 1.0):
+        draw.line([_meter_to_px(sx * 1.4, -3.9, W), _meter_to_px(sx * 6.7, -3.3, W)], fill=seam_col, width=4)
+        h_draw.line([_meter_to_px(sx * 1.4, -3.9, W), _meter_to_px(sx * 6.7, -3.3, W)], fill=35, width=4)
+
+    # TurAF Square Wing Roundels on upper/outer clipped delta wings
+    for wx in (-4.15, 4.15):
+        rx, ry = _meter_to_px(wx, -1.95, W)
+        _draw_turaf_roundel(draw, rx, ry, 210)
+
+    # Subtle soot / service sheen along rear engine nacelles (y = -6.8 .. -9.2)
+    yy, xx = np.mgrid[0:W, 0:W].astype(np.float32)
+    x_m_grid = (xx / (W - 1) - 0.5) * 14.0
+    y_m_grid = (1.0 - yy / (W - 1)) * 21.0 - 10.5
+    nac_wear = (
+        np.exp(-((np.abs(x_m_grid) - 0.76) ** 2) / (2.0 * 0.42 ** 2))
+        * np.clip((-6.5 - y_m_grid) / 2.5, 0.0, 1.0)
+        * np.clip((y_m_grid + 9.2) / 1.0, 0.0, 1.0)
+    )
+    albedo_arr = np.asarray(img, dtype=np.float32) - nac_wear[:, :, None] * 14.0
+    Image.fromarray(albedo_arr.clip(0, 255).astype(np.uint8), mode="RGB").save(TEX_DIR / "kaan_albedo.png")
+
+    rough_arr = np.asarray(rough_img, dtype=np.float32)
+    rough_arr = np.where(nac_wear > 0.25, np.minimum(165.0, rough_arr + nac_wear * 38.0), rough_arr)
+    Image.fromarray(rough_arr.clip(0, 255).astype(np.uint8), mode="L").save(TEX_DIR / "kaan_roughness.png")
+    metal_img.save(TEX_DIR / "kaan_metallic.png")
+
+    # Crisp 4K Normal Map from panel height field
+    h_arr = np.asarray(h_img, dtype=np.float32) / 255.0
+    gy_h, gx_h = np.gradient(h_arr)
+    nx = np.clip((-gx_h * 4.2) * 0.5 + 0.5, 0.0, 1.0) * 255.0
+    ny = np.clip((-gy_h * 4.2) * 0.5 + 0.5, 0.0, 1.0) * 255.0
+    nz = np.full((W, W), 252.0, dtype=np.float32)
     Image.fromarray(np.stack([nx, ny, nz], axis=-1).astype(np.uint8), mode="RGB").save(TEX_DIR / "kaan_normal.png")
 
-    # Dedicated Tail Fin Texture (1024x1024) for crisp Turkish Flag + "KAAN 02"
-    tw = 1024
-    tail_img = Image.new("RGB", (tw, tw), (82, 89, 97))
+    # Dedicated Titanium F110 Exhaust Nozzle PBR Textures (1024x1024)
+    # UV: v=1 (top py=0) is nozzle hinge root, v=0 (bottom py=1023) is hot exhaust trailing lip!
+    NW = 1024
+    nyy, nxx = np.mgrid[0:NW, 0:NW].astype(np.float32) / (NW - 1)
+    u_edge = np.abs(nxx - 0.5) * 2.0  # 0 at petal center spine, 1 at petal sides
+    groove = np.exp(-((u_edge - 0.88) ** 2) / 0.004)
+    spine_rib = np.exp(-(u_edge ** 2) / 0.008)
+    streak = rng.normal(0.0, 4.0, (1, NW)).repeat(NW, axis=0)
+
+    # Heat-temper gradient: steel titanium -> golden-bronze heat zone -> blued violet -> charred soot rim
+    r_ch = 112.0 - 46.0 * (nyy ** 1.6) + 18.0 * np.exp(-((nyy - 0.52) ** 2) / 0.05) + spine_rib * 16.0 - groove * 38.0 + streak
+    g_ch = 114.0 - 52.0 * (nyy ** 1.5) + 6.0 * np.exp(-((nyy - 0.45) ** 2) / 0.04) + spine_rib * 14.0 - groove * 38.0 + streak
+    b_ch = 120.0 - 50.0 * (nyy ** 1.4) + 14.0 * np.exp(-((nyy - 0.68) ** 2) / 0.04) + spine_rib * 16.0 - groove * 38.0 + streak
+
+    noz_alb = np.stack([r_ch, g_ch, b_ch], axis=-1).clip(18, 220).astype(np.uint8)
+    Image.fromarray(noz_alb, mode="RGB").save(TEX_DIR / "kaan_nozzle_albedo.png")
+
+    noz_rgh = (58.0 + 62.0 * (nyy ** 1.8) + groove * 55.0 - spine_rib * 14.0).clip(35, 210).astype(np.uint8)
+    Image.fromarray(noz_rgh, mode="L").save(TEX_DIR / "kaan_nozzle_rough.png")
+
+    noz_met = (238.0 - 58.0 * (nyy ** 2.0) - groove * 40.0).clip(140, 248).astype(np.uint8)
+    Image.fromarray(noz_met, mode="L").save(TEX_DIR / "kaan_nozzle_metal.png")
+
+    # Dedicated Tail Fin Texture (2048x2048) aligned to proportioned KAAN tail UVs
+    tw = 2048
+    t_rng = np.random.default_rng(99)
+    t_noise = t_rng.normal(0.0, 2.0, (tw, tw)).astype(np.float32)
+    t_base = np.zeros((tw, tw, 3), dtype=np.float32)
+    t_base[:, :, 0] = 104.0 + t_noise
+    t_base[:, :, 1] = 112.0 + t_noise
+    t_base[:, :, 2] = 121.0 + t_noise
+    tail_img = Image.fromarray(t_base.clip(0, 255).astype(np.uint8), mode="RGB")
     td = ImageDraw.Draw(tail_img)
-    # Two-tone rudder seam
-    td.rectangle([int(tw * 0.72), 0, tw, tw], fill=(68, 74, 82))
-    td.line([(int(tw * 0.72), 0), (int(tw * 0.72), tw)], fill=(42, 46, 52), width=5)
-    td.line([(0, int(tw * 0.38)), (tw, int(tw * 0.38))], fill=(46, 50, 56), width=3)
-    # Turkish Flag safely aft of swept leading edge
-    _draw_turkish_flag(td, int(tw * 0.57), int(tw * 0.25), 140)
-    # "KAAN" & "02" stencil cleanly inside mid fin chord
-    f_big = _get_font(92)
-    f_sub = _get_font(48)
-    td.text((int(tw * 0.43), int(tw * 0.52)), "02", fill=(215, 220, 226), font=f_big)
-    td.text((int(tw * 0.40), int(tw * 0.67)), "KAAN", fill=(185, 192, 200), font=f_sub)
+    # Darker rudder section on trailing 32%
+    td.rectangle([int(tw * 0.68), 0, tw, tw], fill=(82, 89, 98))
+    td.line([(int(tw * 0.68), 0), (int(tw * 0.68), tw)], fill=(44, 48, 55), width=8)
+    td.line([(0, int(tw * 0.42)), (tw, int(tw * 0.42))], fill=(50, 55, 62), width=5)
+    td.line([(0, int(tw * 0.72)), (tw, int(tw * 0.72))], fill=(50, 55, 62), width=4)
+    # Turkish Flag cleanly framed upper-mid fin
+    _draw_turkish_flag(td, int(tw * 0.56), int(tw * 0.25), 270)
+    # Authentic low-vis KAAN 02 tail stencil
+    f_big = _get_font(180)
+    f_sub = _get_font(88)
+    td.text((int(tw * 0.36), int(tw * 0.49)), "02", fill=(218, 224, 232), font=f_big)
+    td.text((int(tw * 0.34), int(tw * 0.64)), "KAAN", fill=(182, 190, 200), font=f_sub)
     tail_img.save(TEX_DIR / "kaan_tail.png")
 
-    # Rescue decal strip for nose sides
-    rw, rh = 512, 256
-    r_img = Image.new("RGBA", (rw, rh), (0, 0, 0, 0))
-    rd = ImageDraw.Draw(r_img)
-    rd.polygon([(40, 128), (140, 70), (140, 102), (380, 102), (380, 154), (140, 154), (140, 186)], fill=(232, 182, 24, 235))
-    rd.text((152, 108), "KURTARMA", fill=(25, 25, 25, 245), font=_get_font(34))
-    r_img.save(TEX_DIR / "kaan_rescue_decal.png")
-    print("Generated KAAN textures.")
+    print("Generated 4K KAAN livery, titanium nozzle, and 2K tail textures.")
 
 
 def build_tcg_anadolu_deck():

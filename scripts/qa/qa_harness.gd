@@ -35,16 +35,17 @@ func run_full_qa(world: WorldController) -> void:
 	await _step_frames(55)
 	await _save_shot("03_water_spray_low.png")
 
-	# 4. Shot 04: Close Afterburner shock diamonds + heat haze (3/4 rear angle via ORBIT)
+	# 4. Shot 04: Close Afterburner shock diamonds + 16-petal F110 nozzles (rear-quarter view framing full flame)
 	kaan.reset_to_pose(cr + Vector3(-2600.0, 1150.0, 2400.0), -25.0, 290.0, false, true)
 	cam.set_mode(AircraftCamera.Mode.ORBIT)
-	cam._orbit_yaw = 0.68
-	cam._orbit_pitch = 0.24
-	cam._orbit_dist = 18.0
+	cam._orbit_yaw = 0.20
+	cam._orbit_pitch = 0.16
+	cam._orbit_dist = 14.8
 	kaan.bot_throttle = 1.20
-	kaan.bot_pitch = 0.06
-	kaan.bot_roll = -0.12
-	await _step_frames(38)
+	kaan.engine_rpm = 1.20
+	kaan.bot_pitch = 0.03
+	kaan.bot_roll = -0.08
+	await _step_frames(45)
 	await _save_shot("04_afterburner_closeup.png")
 
 	# 5. Shot 05: TCG Anadolu carrier approach (gear & flaps down, carrier right ahead!)
@@ -93,6 +94,49 @@ func run_full_qa(world: WorldController) -> void:
 	await _save_shot("08_photo_mode.png")
 	world.photo_mode_ui.toggle_photo_mode()
 
+	# 9. Shot 09: Golden-hour Viaduct Fly-Under Low Pass
+	world.apply_scenario(GameState.Scenario.VIADUCT_LOW_PASS)
+	cam.set_mode(AircraftCamera.Mode.CHASE)
+	var vd_p: Vector3 = world.scenery.viaduct_pos if world.scenery else Vector3(2750.0, 0.0, 4500.0)
+	kaan.reset_to_pose(vd_p + Vector3(0.0, 38.0, 320.0), 0.0, 240.0, false, true)
+	kaan.bot_throttle = 1.05
+	kaan.bot_pitch = 0.0
+	kaan.bot_roll = 0.0
+	await _step_frames(24)
+	await _save_shot("09_viaduct_flyunder.png")
+
+	# 10. Shot 10: Kemer Town, Marina Breakwater, Yachts, Lighthouse & Pine Hills
+	GameState.set_time_of_day(11.5)
+	cam.set_mode(AircraftCamera.Mode.CHASE)
+	var mr_p: Vector3 = world.scenery.marina_pos if world.scenery else Vector3(3281.0, 0.0, -2375.0)
+	kaan.reset_to_pose(mr_p + Vector3(-520.0, 145.0, 560.0), -42.0, 215.0, false, true)
+	kaan.bot_throttle = 0.85
+	kaan.bot_pitch = -0.02
+	kaan.bot_roll = -0.08
+	await _step_frames(24)
+	await _save_shot("10_kemer_marina_town.png")
+
+	# 11. Shot 11: Tahtali Summit 2,330m Radomes & 3D Cumulus Clouds
+	GameState.set_time_of_day(15.2)
+	cam.set_mode(AircraftCamera.Mode.CHASE)
+	var sm_p: Vector3 = world.scenery.summit_pos if world.scenery else Vector3(-8625.0, 2330.6, 4250.0)
+	kaan.reset_to_pose(sm_p + Vector3(360.0, 125.0, 460.0), 36.0, 225.0, false, true)
+	kaan.bot_throttle = 0.90
+	kaan.bot_pitch = 0.02
+	kaan.bot_roll = -0.15
+	await _step_frames(20)
+	await _save_shot("11_tahtali_summit_radar.png")
+
+	# 12. Shot 12: Naval Task Group (TCG Anadolu L-400 + Escort Frigates & Wakes)
+	GameState.set_time_of_day(15.8)
+	cam.set_mode(AircraftCamera.Mode.CHASE)
+	kaan.reset_to_pose(cr + Vector3(-820.0, 230.0, 1380.0), -30.0, 220.0, false, true)
+	kaan.bot_throttle = 0.85
+	kaan.bot_pitch = -0.03
+	kaan.bot_roll = 0.12
+	await _step_frames(24)
+	await _save_shot("12_naval_task_group.png")
+
 	# === PERFORMANCE & CAMERA STUTTER BENCHMARK ===
 	var max_switch_ms := 0.0
 	for m in range(5):
@@ -107,6 +151,25 @@ func run_full_qa(world: WorldController) -> void:
 	var fps := 60.0 / (float(Time.get_ticks_usec() - t_fps0) / 1_000_000.0)
 	var mem_mb := float(OS.get_static_memory_usage()) / (1024.0 * 1024.0)
 	print("QA Metrics -> FPS: %.1f | Max Cam Switch: %.1f ms | Static RAM: %.1f MB" % [fps, max_switch_ms, mem_mb])
+
+	# === ZERO-DRIFT HANDS-OFF MOUSE-AIM STABILITY TEST (3.0 seconds = 180 frames) ===
+	world.apply_scenario(GameState.Scenario.FREE_FLIGHT_AIR)
+	cam.set_mode(AircraftCamera.Mode.CHASE)
+	GameState.set_control_mode(GameState.ControlMode.MOUSE_AIM)
+	kaan.bot_override = false
+	var start_tel := kaan.get_flight_telemetry()
+	var start_hdg := float(start_tel["heading_deg"])
+	await _step_frames(180)
+	var end_tel := kaan.get_flight_telemetry()
+	var drift_roll := absf(float(end_tel["roll_deg"]))
+	var drift_hdg := absf(wrapf(float(end_tel["heading_deg"]) - start_hdg, -180.0, 180.0))
+	var drift_vsi := absf(float(end_tel["vsi_mps"]))
+	var zero_drift_ok := drift_roll < 2.0 and drift_hdg < 2.5 and drift_vsi < 4.5
+	print("Zero-Drift Hands-Off -> Roll=%.3f deg | HeadingDrift=%.3f deg | VSI=%.3f m/s | PASS=%s" % [
+		drift_roll, drift_hdg, drift_vsi, str(zero_drift_ok)
+	])
+	if not zero_drift_ok:
+		push_error("Zero-Drift test failed!")
 
 	# === CLUMSY BOT TEST PILOT ===
 	cam.set_mode(AircraftCamera.Mode.CHASE)
@@ -136,12 +199,12 @@ func run_full_qa(world: WorldController) -> void:
 	await _step_frames(45)
 	print("Clumsy Bot Engine Cut/Restart -> RPM off=%.2f -> RPM on=%.2f" % [rpm_off, kaan.engine_rpm])
 
-	# 3. Clumsy Carrier Deck Touchdown Test
-	kaan.reset_to_pose(cr + Vector3(-2.5, 29.0, 95.0), 0.0, 62.0, true, true)
-	kaan.bot_throttle = 0.25
-	kaan.bot_pitch = 0.06  # slight clumsy flare
-	kaan.bot_roll = 0.02
-	for _i in range(220):
+	# 3. Clumsy Carrier Deck Touchdown Test (tuned for official 71.6m^2 wing lift)
+	kaan.reset_to_pose(cr + Vector3(-2.5, 25.4, 86.0), 0.0, 58.0, true, true)
+	kaan.bot_throttle = 0.10
+	kaan.bot_pitch = 0.01
+	kaan.bot_roll = 0.0
+	for _i in range(300):
 		await get_tree().physics_frame
 		if not GameState.last_landing_grade.is_empty():
 			break

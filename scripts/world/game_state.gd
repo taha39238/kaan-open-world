@@ -6,12 +6,24 @@ enum Scenario {
 	DRONE_INTERCEPT,
 	NIGHT_FLIGHT,
 	RUNWAY_TAKEOFF,
+	VIADUCT_LOW_PASS,
 }
 
 enum QualityLevel {
 	HIGH,
 	MEDIUM,
 	LOW,
+}
+
+enum ControlMode {
+	MOUSE_AIM,
+	KEYBOARD_DIRECT,
+}
+
+enum HudMode {
+	MINIMAL,
+	TACTICAL,
+	HIDDEN,
 }
 
 signal scenario_requested(scenario: int)
@@ -22,6 +34,12 @@ signal radio_subtitle(speaker: String, text: String, duration: float)
 
 var current_scenario: int = Scenario.FREE_FLIGHT_AIR
 var quality_level: int = QualityLevel.HIGH
+var control_mode: int = ControlMode.MOUSE_AIM
+var hud_mode: int = HudMode.MINIMAL
+var invert_pitch: bool = false
+var mouse_sensitivity: float = 1.0
+var qa_mode: bool = false
+
 var time_of_day_hours: float = 15.85
 var fog_density: float = 0.000045
 var exposure: float = 1.08
@@ -64,6 +82,7 @@ func _ensure_input_actions() -> void:
 		"fire_missile": [KEY_ENTER, KEY_KP_ENTER],
 		"fire_cannon": [KEY_SPACE],
 		"cycle_camera": [KEY_C],
+		"cycle_hud": [KEY_H],
 		"toggle_autopilot": [KEY_O],
 		"toggle_map": [KEY_M],
 		"photo_mode": [KEY_F12],
@@ -82,6 +101,31 @@ func _ensure_input_actions() -> void:
 				var ev := InputEventKey.new()
 				ev.keycode = kc as Key
 				InputMap.action_add_event(action_name, ev)
+
+
+func set_control_mode(mode: int) -> void:
+	control_mode = clampi(mode, 0, 1)
+	mouse_flight_enabled = (control_mode == ControlMode.MOUSE_AIM)
+	sync_mouse_capture()
+
+
+func cycle_control_mode() -> int:
+	set_control_mode(ControlMode.KEYBOARD_DIRECT if control_mode == ControlMode.MOUSE_AIM else ControlMode.MOUSE_AIM)
+	return control_mode
+
+
+func cycle_hud_mode() -> int:
+	hud_mode = (hud_mode + 1) % 3
+	return hud_mode
+
+
+func sync_mouse_capture() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	if qa_mode or is_paused or is_photo_mode or is_map_open or control_mode != ControlMode.MOUSE_AIM:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	else:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func request_scenario(scenario: int) -> void:

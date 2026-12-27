@@ -25,23 +25,30 @@ var missile_cam_active: bool = false
 
 var _chase_pos: Vector3 = Vector3.ZERO
 var _chase_look: Vector3 = Vector3.ZERO
+var _cam_up: Vector3 = Vector3.UP
 var _initialized: bool = false
 
 var _trauma: float = 0.0
 var _shake_time: float = 0.0
 var _orbit_yaw: float = 0.55
 var _orbit_pitch: float = 0.22
-var _orbit_dist: float = 28.0
+var _orbit_dist: float = 24.0
 var _cockpit_look_yaw: float = 0.0
-var _cockpit_look_pitch: float = -0.06
+var _cockpit_look_pitch: float = -0.05
 var _free_looking: bool = false
+var _free_yaw: float = 0.0
+var _free_pitch: float = 0.12
 
 
 func _ready() -> void:
 	far = 85000.0
 	near = 0.05
-	fov = 65.0
+	fov = 63.0
 	current = true
+
+
+func is_free_looking() -> bool:
+	return _free_looking
 
 
 func bind_aircraft(aircraft: Node3D, anchor: Node3D) -> void:
@@ -56,8 +63,11 @@ func snap_immediately() -> void:
 		return
 	var basis := target_aircraft.global_transform.basis
 	var pos := target_aircraft.global_position
-	_chase_pos = pos + basis.z * 21.0 + basis.y * 4.4
-	_chase_look = pos - basis.z * 16.0 + basis.y * 1.2
+	_cam_up = basis.y.normalized()
+	_free_yaw = 0.0
+	_free_pitch = 0.10
+	_chase_pos = pos + basis.z * 16.5 + basis.y * 2.95
+	_chase_look = pos - basis.z * 18.0 + basis.y * 0.9
 	_initialized = true
 	_update_transform(0.016, {})
 
@@ -99,17 +109,20 @@ func _unhandled_input(event: InputEvent) -> void:
 			_free_looking = mb.pressed
 		elif mode == Mode.ORBIT:
 			if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
-				_orbit_dist = clampf(_orbit_dist * 0.9, 12.0, 95.0)
+				_orbit_dist = clampf(_orbit_dist * 0.9, 10.0, 95.0)
 			elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
-				_orbit_dist = clampf(_orbit_dist * 1.1, 12.0, 95.0)
+				_orbit_dist = clampf(_orbit_dist * 1.1, 10.0, 95.0)
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
-		if mode == Mode.ORBIT and (_free_looking or not GameState.mouse_flight_enabled):
+		if mode == Mode.ORBIT and (_free_looking or GameState.control_mode != GameState.ControlMode.MOUSE_AIM):
 			_orbit_yaw -= mm.relative.x * 0.005
 			_orbit_pitch = clampf(_orbit_pitch + mm.relative.y * 0.004, -0.75, 1.25)
 		elif mode == Mode.COCKPIT and _free_looking:
 			_cockpit_look_yaw = clampf(_cockpit_look_yaw - mm.relative.x * 0.0045, -1.9, 1.9)
 			_cockpit_look_pitch = clampf(_cockpit_look_pitch - mm.relative.y * 0.0045, -0.55, 1.20)
+		elif mode == Mode.CHASE and _free_looking:
+			_free_yaw -= mm.relative.x * 0.005
+			_free_pitch = clampf(_free_pitch + mm.relative.y * 0.004, -0.45, 1.15)
 
 
 func update_camera(delta: float, telemetry: Dictionary) -> void:
@@ -131,7 +144,6 @@ func _update_transform(delta: float, telemetry: Dictionary) -> void:
 	var aoa_deg: float = float(telemetry.get("aoa_deg", 0.0))
 	var g_load: float = float(telemetry.get("g_load", 1.0))
 
-	# Subtle continuous buffet trauma on high AoA or transonic zone
 	var buffet := 0.0
 	if absf(aoa_deg) > 19.0:
 		buffet += clampf((absf(aoa_deg) - 19.0) / 16.0, 0.0, 0.25)
@@ -141,7 +153,6 @@ func _update_transform(delta: float, telemetry: Dictionary) -> void:
 		buffet += 0.045
 	var total_shake := clampf(_trauma * _trauma + buffet * 0.25, 0.0, 0.85)
 
-	# Missile chase camera override
 	if missile_cam_active and is_instance_valid(missile_target):
 		var m_basis := missile_target.global_transform.basis
 		var m_pos := missile_target.global_position
@@ -162,42 +173,67 @@ func _update_transform(delta: float, telemetry: Dictionary) -> void:
 	if mode == Mode.COCKPIT and is_instance_valid(cockpit_anchor):
 		near = 0.04
 		var eye_pos := cockpit_anchor.global_position
-		# Subtle G head compression
 		var g_sag := clampf((g_load - 1.0) * 0.008, -0.02, 0.05)
 		eye_pos -= up * g_sag
 		global_position = eye_pos
 		var look_basis := ac_basis.rotated(up, _cockpit_look_yaw)
-		look_basis = look_basis.rotated(look_basis.x, _cockpit_look_pitch)
+		look_basis = look_basis.rotated(look_basis.x, _cockpit_look_pitch - 0.055)
 		global_transform.basis = look_basis
-		var target_fov := 62.0 + (4.5 if ab_active else 0.0)
+		var target_fov := 68.0 + (4.5 if ab_active else 0.0)
 		fov = lerpf(fov, target_fov, clampf(delta * 5.0, 0.0, 1.0))
 	elif mode == Mode.CHASE:
 		near = 0.25
 		var speed_mps: float = float(telemetry.get("tas_mps", 160.0))
-		var dist := lerpf(16.2, 19.8, clampf((speed_mps - 100.0) / 350.0, 0.0, 1.0))
-		var desired_pos := ac_pos - fwd * dist + up * 3.25
-		# Prevent chase camera from clipping below terrain or ocean
+		var dist := lerpf(14.8, 18.2, clampf((speed_mps - 100.0) / 350.0, 0.0, 1.0))
+		var g_offset := clampf((g_load - 1.0) * 0.22, -0.45, 1.55)
+
+		if not _free_looking:
+			_free_yaw = lerpf(_free_yaw, 0.0, clampf(delta * 8.0, 0.0, 1.0))
+			_free_pitch = lerpf(_free_pitch, 0.10, clampf(delta * 8.0, 0.0, 1.0))
+
+		# Singularity-free smooth horizon/aircraft up tracking (never flips upside down in loops!)
+		var horiz_factor := clampf(1.0 - absf(fwd.y), 0.0, 1.0)
+		var target_up := up.lerp(Vector3.UP, 0.48 * horiz_factor).normalized()
+		if _cam_up.dot(target_up) < -0.5:
+			target_up = up
+		_cam_up = _cam_up.lerp(target_up, clampf(delta * 4.8, 0.0, 1.0)).normalized()
+
+		var desired_pos := ac_pos
+		var desired_look := ac_pos + fwd * 18.0 + up * 0.9
+		if _free_looking or absf(_free_yaw) > 0.015:
+			var free_b := ac_basis.rotated(up, _free_yaw)
+			free_b = free_b.rotated(free_b.x, -_free_pitch)
+			desired_pos = ac_pos + free_b.z * dist + free_b.y * (1.8 + g_offset * 0.4)
+			desired_look = ac_pos + up * 0.5
+		else:
+			desired_pos = ac_pos - fwd * dist + up * (2.65 + g_offset)
+
 		if GameState.world_ref and GameState.world_ref.terrain:
 			var floor_y := maxf(0.0, GameState.world_ref.terrain.get_height_at(desired_pos.x, desired_pos.z)) + 2.0
 			desired_pos.y = maxf(desired_pos.y, floor_y)
-		var desired_look := ac_pos + fwd * 18.0 + up * 1.2
-		_chase_pos = _chase_pos.lerp(desired_pos, clampf(delta * 10.5, 0.0, 1.0))
-		_chase_look = _chase_look.lerp(desired_look, clampf(delta * 14.0, 0.0, 1.0))
+
+		_chase_pos = _chase_pos.lerp(desired_pos, clampf(delta * 11.5, 0.0, 1.0))
+		_chase_look = _chase_look.lerp(desired_look, clampf(delta * 15.0, 0.0, 1.0))
 		global_position = _chase_pos
-		var blended_up := up.lerp(Vector3.UP, 0.55).normalized()
-		look_at(_chase_look, blended_up)
-		var target_fov := 64.0 + (12.0 if ab_active else 0.0) + clampf((mach - 0.8) * 8.0, 0.0, 8.0)
+
+		var look_dir := (_chase_look - global_position).normalized()
+		var ortho_up := (_cam_up - look_dir * _cam_up.dot(look_dir)).normalized()
+		if ortho_up.length_squared() < 0.01:
+			ortho_up = up
+		look_at(_chase_look, ortho_up)
+
+		var target_fov := 63.0 + (12.0 if ab_active else 0.0) + clampf((mach - 0.8) * 8.0, 0.0, 8.0)
 		fov = lerpf(fov, target_fov, clampf(delta * 4.5, 0.0, 1.0))
 	elif mode == Mode.TAIL_CLOSE:
 		near = 0.15
-		var desired_pos := ac_pos - fwd * 12.2 + up * 2.4
+		var desired_pos := ac_pos - fwd * 10.6 + up * 1.95
 		global_position = desired_pos
-		look_at(ac_pos + fwd * 10.0 + up * 0.6, up.lerp(Vector3.UP, 0.25).normalized())
-		fov = lerpf(fov, 72.0 if ab_active else 64.0, clampf(delta * 6.0, 0.0, 1.0))
+		look_at(ac_pos + fwd * 8.0 + up * 0.45, up.lerp(Vector3.UP, 0.25).normalized())
+		fov = lerpf(fov, 72.0 if ab_active else 63.0, clampf(delta * 6.0, 0.0, 1.0))
 	elif mode == Mode.WING_CINEMATIC:
 		near = 0.15
-		global_position = ac_pos + right * 10.5 - fwd * 7.8 + up * 2.8
-		look_at(ac_pos + fwd * 2.0 + up * 0.5, up.lerp(Vector3.UP, 0.35).normalized())
+		global_position = ac_pos + right * 9.8 - fwd * 7.2 + up * 2.5
+		look_at(ac_pos + fwd * 1.5 + up * 0.4, up.lerp(Vector3.UP, 0.35).normalized())
 		fov = lerpf(fov, 54.0, clampf(delta * 6.0, 0.0, 1.0))
 	elif mode == Mode.ORBIT:
 		near = 0.25
@@ -212,11 +248,10 @@ func _update_transform(delta: float, telemetry: Dictionary) -> void:
 			orb_pos.y = maxf(orb_pos.y, fy)
 		global_position = orb_pos
 		look_at(ac_pos, Vector3.UP)
-		fov = lerpf(fov, 58.0, clampf(delta * 6.0, 0.0, 1.0))
+		fov = lerpf(fov, 56.0, clampf(delta * 6.0, 0.0, 1.0))
 
-	# Apply physical trauma shake in camera-local space
 	if total_shake > 0.001:
-		var amp := total_shake * (0.012 if mode == Mode.COCKPIT else 0.045)
+		var amp := total_shake * (0.010 if mode == Mode.COCKPIT else 0.042)
 		var sx := sin(_shake_time * 1.3) * amp
 		var sy := cos(_shake_time * 1.7) * amp
 		rotate_object_local(Vector3.RIGHT, sx)

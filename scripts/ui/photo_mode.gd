@@ -118,6 +118,7 @@ func toggle_photo_mode() -> void:
 		return
 	GameState.is_photo_mode = not GameState.is_photo_mode
 	visible = GameState.is_photo_mode
+	GameState.sync_mouse_capture()
 	if GameState.is_photo_mode:
 		_ui_hidden = false
 		_panel.visible = true

@@ -40,6 +40,17 @@ class _MapCanvas extends Control:
 				var cr_p: Vector2 = to_map.call(GameState.world_ref.tcg_anadolu.global_position)
 				draw_rect(Rect2(cr_p - Vector2(7, 14), Vector2(14, 28)), Color(0.25, 0.82, 1.0))
 				draw_string(font, cr_p + Vector2(10, 4), "TCG ANADOLU", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.35, 0.88, 1.0))
+			if GameState.world_ref.scenery:
+				var sc: WorldScenery = GameState.world_ref.scenery
+				var lm_defs := [
+					[sc.viaduct_pos, "VİYADÜK", Color(1.0, 0.65, 0.25)],
+					[sc.marina_pos, "KEMER MARİNA", Color(0.45, 0.92, 0.95)],
+					[sc.summit_pos, "TAHTALI RADAR", Color(0.95, 0.92, 0.85)],
+				]
+				for lm in lm_defs:
+					var lp: Vector2 = to_map.call(lm[0])
+					draw_rect(Rect2(lp - Vector2(5, 5), Vector2(10, 10)), lm[2])
+					draw_string(font, lp + Vector2(9, 4), lm[1], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, lm[2])
 
 		for d in get_tree().get_nodes_in_group("target_drones"):
 			if d is Node3D and is_instance_valid(d):
@@ -90,6 +101,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("toggle_map"):
 		GameState.is_map_open = not GameState.is_map_open
 		visible = GameState.is_map_open
+		GameState.sync_mouse_capture()
 		if visible and _draw_ctrl:
 			_draw_ctrl.queue_redraw()
 

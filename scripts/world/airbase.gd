@@ -44,7 +44,7 @@ func _find_buildings(node: Node) -> void:
 			var n := mi.name
 			if n == "ATCRadar":
 				_radar_node = mi
-			if n.begins_with("Hangar") or n.begins_with("ATC"):
+			if n.begins_with("Hangar") or n.begins_with("ATC") or n.begins_with("Fuel") or n.begins_with("BaseRadome"):
 				mi.create_trimesh_collision()
 				for sc in mi.get_children():
 					if sc is StaticBody3D:

@@ -6,11 +6,11 @@ signal weapon_changed(weapon_name: String)
 signal aircraft_crashed(reason: String)
 
 const MASS_KG: float = 18500.0
-const WING_AREA: float = 62.0
-const MAX_MIL_THRUST_N: float = 165000.0
-const MAX_AB_THRUST_N: float = 268000.0
+const WING_AREA: float = 71.6  # Official TUSAŞ KAAN wing area (m^2)
+const MAX_MIL_THRUST_N: float = 172000.0
+const MAX_AB_THRUST_N: float = 278000.0
 
-# State
+# Engine & Airframe State
 var throttle_cmd: float = 0.72  # 0.0..1.2 (>0.99 = Afterburner)
 var engine_on: bool = true
 var engine_rpm: float = 0.72
@@ -26,6 +26,10 @@ var canopy_open: bool = false
 var canopy_anim: float = 0.0
 var autopilot_on: bool = false
 
+# Mouse-Aim Instructor 3D Target Direction (Zero OS cursor drift!)
+var aim_dir: Vector3 = Vector3(0.0, 0.0, -1.0)
+var _manual_override_timer: float = 0.0
+
 # Combat & Weapons
 var selected_weapon: int = 0  # 0 = GOKDOGAN, 1 = 20mm TOP
 var gokdogan_count: int = 6
@@ -36,10 +40,10 @@ var _cannon_cooldown: float = 0.0
 var _missile_cooldown: float = 0.0
 
 # Telemetry cache
-var ias_mps: float = 210.0
-var tas_mps: float = 210.0
+var ias_mps: float = 215.0
+var tas_mps: float = 215.0
 var mach: float = 0.65
-var aoa_deg: float = 2.0
+var aoa_deg: float = 1.6
 var beta_deg: float = 0.0
 var g_load: float = 1.0
 var alt_msl_m: float = 1450.0
@@ -85,6 +89,7 @@ var hud_glass_mesh: MeshInstance3D = null
 var mfd_left_mesh: MeshInstance3D = null
 var mfd_center_mesh: MeshInstance3D = null
 var mfd_right_mesh: MeshInstance3D = null
+var _pilot_body: Node3D = null
 
 var _canopy_piv: Node3D = null
 var _ail_l: Node3D = null
@@ -102,7 +107,7 @@ var _gear_right: Node3D = null
 var _stick_piv: Node3D = null
 var _thr_piv: Node3D = null
 
-# Optional VFX / Weapon / World hooks
+# Optional VFX / Camera hooks
 var vfx_controller: Node = null
 var camera_ref: AircraftCamera = null
 var _gear_was_down_touch: bool = false
@@ -120,7 +125,7 @@ func _ready() -> void:
 	collision_layer = 4
 	collision_mask = 1 | 2
 
-	# Realistic fighter moments of inertia (Ix=roll, Iy=yaw, Iz=pitch -> Godot X=pitch, Y=yaw, Z=roll)
+	# Fighter moments of inertia (X=pitch, Y=yaw, Z=roll)
 	inertia = Vector3(118000.0, 145000.0, 32000.0)
 
 	_bind_model_nodes()
@@ -138,6 +143,7 @@ func _bind_model_nodes() -> void:
 	mfd_left_mesh = _find_node(model_root, "MFD_Left") as MeshInstance3D
 	mfd_center_mesh = _find_node(model_root, "MFD_Center") as MeshInstance3D
 	mfd_right_mesh = _find_node(model_root, "MFD_Right") as MeshInstance3D
+	_pilot_body = _find_node(model_root, "Pilot_Body")
 
 	_canopy_piv = _find_node(model_root, "Canopy_Pivot")
 	_ail_l = _find_node(model_root, "Aileron_L")
@@ -186,10 +192,21 @@ func reset_to_pose(pos: Vector3, yaw_deg: float, speed_mps: float, gear: bool, e
 	throttle_cmd = 0.72 if speed_mps > 80.0 else (0.0 if not engine else 0.25)
 	engine_rpm = throttle_cmd if engine else 0.0
 	autopilot_on = false
+	_manual_override_timer = 0.0
+	ctrl_pitch = 0.0
+	ctrl_roll = 0.0
+	ctrl_yaw = 0.0
 
 	var b := Basis(Vector3.UP, deg_to_rad(yaw_deg))
+	# Zero-drift initial AoA match so air starts hold exact horizontal flight path
+	aim_dir = (-b.z).normalized()
+	if not gear and speed_mps > 80.0:
+		b = b.rotated(b.x, deg_to_rad(1.45))
+
 	var xf := Transform3D(b, pos)
-	var vel := -b.z * speed_mps
+	var flat_fwd := Vector3(-b.z.x, 0.0, -b.z.z).normalized()
+	var vel := (flat_fwd if (not gear and speed_mps > 80.0) else -b.z) * speed_mps
+
 	global_transform = xf
 	linear_velocity = vel
 	angular_velocity = Vector3.ZERO
@@ -207,6 +224,39 @@ func reset_to_pose(pos: Vector3, yaw_deg: float, speed_mps: float, gear: bool, e
 func _unhandled_input(event: InputEvent) -> void:
 	if GameState.is_paused or GameState.is_photo_mode or GameState.is_replay_mode:
 		return
+
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed and not GameState.is_map_open:
+			if GameState.control_mode == GameState.ControlMode.MOUSE_AIM and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not GameState.qa_mode:
+				GameState.sync_mouse_capture()
+		elif not GameState.is_map_open and (camera_ref == null or camera_ref.mode != AircraftCamera.Mode.ORBIT):
+			if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
+				throttle_cmd = clampf(throttle_cmd + 0.06, 0.0, 1.20)
+			elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
+				throttle_cmd = clampf(throttle_cmd - 0.06, 0.0, 1.20)
+
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if GameState.control_mode == GameState.ControlMode.MOUSE_AIM and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not bot_override and not GameState.is_map_open:
+			if camera_ref == null or not camera_ref.is_free_looking():
+				var sens := GameState.mouse_sensitivity * 0.0022
+				var sign_y := 1.0 if GameState.invert_pitch else -1.0
+				var cam_b := camera_ref.global_transform.basis if camera_ref else global_transform.basis
+				var q_yaw := Quaternion(cam_b.y, -mm.relative.x * sens)
+				var q_pitch := Quaternion(cam_b.x, mm.relative.y * sens * sign_y)
+				aim_dir = (q_yaw * q_pitch * aim_dir).normalized()
+				# Clamp aim cone within 52 deg of current aircraft forward vector
+				var ac_fwd := (-global_transform.basis.z).normalized()
+				var dot_f := clampf(aim_dir.dot(ac_fwd), -1.0, 1.0)
+				var ang := acos(dot_f)
+				var max_ang := deg_to_rad(52.0)
+				if ang > max_ang:
+					var axis := ac_fwd.cross(aim_dir)
+					if axis.length_squared() > 1e-6:
+						aim_dir = ac_fwd.rotated(axis.normalized(), max_ang).normalized()
+		return
+
 	if event.is_action_pressed("toggle_gear"):
 		gear_down = not gear_down
 		AudioManager.play_sfx("gear_move", "Cockpit", -4.0)
@@ -229,10 +279,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		air_brake_on = not air_brake_on
 	elif event.is_action_pressed("toggle_autopilot"):
 		autopilot_on = not autopilot_on
+		aim_dir = (-global_transform.basis.z).normalized()
 		GameState.notify("OTOPİLOT", "DEVREDE" if autopilot_on else "DEVRE DIŞI")
 	elif event.is_action_pressed("toggle_mouse_flight"):
-		GameState.mouse_flight_enabled = not GameState.mouse_flight_enabled
-		GameState.notify("FARE KONTROLÜ", "AÇIK" if GameState.mouse_flight_enabled else "KAPALI")
+		var m := GameState.cycle_control_mode()
+		aim_dir = (-global_transform.basis.z).normalized()
+		GameState.notify("KONTROL MODU", "AKILLI FARE (NİŞAN)" if m == GameState.ControlMode.MOUSE_AIM else "KLAVYE SİMÜLASYON")
 	elif event.is_action_pressed("weapon_switch"):
 		selected_weapon = (selected_weapon + 1) % 2
 		var wname := "GÖKDOĞAN BVR" if selected_weapon == 0 else "20MM DÖNER TOP"
@@ -251,23 +303,28 @@ func _process(delta: float) -> void:
 	_cannon_cooldown = maxf(0.0, _cannon_cooldown - delta)
 	_missile_cooldown = maxf(0.0, _missile_cooldown - delta)
 
+	# Hide seated pilot geometry only when looking from inside cockpit eye anchor
+	if _pilot_body:
+		var in_cockpit := (camera_ref != null and camera_ref.is_cockpit_view() and not GameState.is_photo_mode)
+		_pilot_body.visible = not in_cockpit
+
 	# Continuous throttle & wheel brake
 	if not bot_override:
 		if Input.is_action_pressed("throttle_up"):
-			throttle_cmd = clampf(throttle_cmd + delta * 0.62, 0.0, 1.20)
+			throttle_cmd = clampf(throttle_cmd + delta * 0.65, 0.0, 1.20)
 		if Input.is_action_pressed("throttle_down"):
-			throttle_cmd = clampf(throttle_cmd - delta * 0.62, 0.0, 1.20)
+			throttle_cmd = clampf(throttle_cmd - delta * 0.65, 0.0, 1.20)
 		wheel_brake_on = Input.is_action_pressed("wheel_brake")
 
 	# Continuous cannon trigger
-	if Input.is_action_pressed("fire_cannon") or (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not GameState.is_map_open):
+	if Input.is_action_pressed("fire_cannon") or (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not GameState.is_map_open and (GameState.control_mode == GameState.ControlMode.MOUSE_AIM or not GameState.qa_mode)):
 		if selected_weapon == 1 or Input.is_action_pressed("fire_cannon"):
 			_try_fire_cannon()
 
-	# Spool engines
+	# Spool engines (snappy response into afterburner)
 	var target_rpm := throttle_cmd if engine_on else 0.0
-	var spool_rate := 0.55 if target_rpm > engine_rpm else 0.75
-	engine_rpm = lerpf(engine_rpm, target_rpm, clampf(delta * spool_rate * 2.2, 0.0, 1.0))
+	var spool_rate := 1.05 if target_rpm > engine_rpm else 0.95
+	engine_rpm = lerpf(engine_rpm, target_rpm, clampf(delta * spool_rate * 2.4, 0.0, 1.0))
 	if engine_on:
 		var burn := (0.008 + (0.032 if engine_rpm > 0.99 else 0.0)) * delta
 		fuel_pct = maxf(0.0, fuel_pct - burn)
@@ -280,13 +337,9 @@ func _process(delta: float) -> void:
 	canopy_anim = move_toward(canopy_anim, 1.0 if canopy_open else 0.0, delta * 0.65)
 	_update_articulated_nodes(delta)
 
-	# Update radar lock progression
 	_update_radar_lock(delta)
-
-	# Update physiological G-load blackout / redout
 	_update_g_physiology(delta)
 
-	# Update audio & water spray
 	if AudioManager:
 		var is_int := camera_ref.is_cockpit_view() if camera_ref else false
 		AudioManager.update_aircraft_audio(
@@ -361,10 +414,25 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	aoa_deg = rad_to_deg(alpha)
 	beta_deg = rad_to_deg(beta)
 
-	# Gather FBW pilot inputs
+	# Dynamic pressure & 1G trim AoA calculation
+	var qbar := 0.5 * rho * tas_mps * tas_mps
+	var q_safe := maxf(2800.0, qbar)
+	var cur_bank := atan2(-b.x.y, b.y.y)  # + = right wing down
+	var cl_1g := clampf((MASS_KG * 9.81) / (q_safe * WING_AREA), 0.0, 1.25)
+	var bank_cos := maxf(0.45, cos(cur_bank))
+	var trim_alpha := clampf((cl_1g / bank_cos) / 4.4 - flap_anim * 0.095, -0.04, deg_to_rad(13.5))
+
+	# Local angular rates
+	var omega_loc := inv_b * omega
+	var p := -omega_loc.z  # roll rate (+ = roll right)
+	var q := omega_loc.x   # pitch rate (+ = pitch up)
+	var r := -omega_loc.y  # yaw rate (+ = yaw right)
+
+	# Gather FBW pilot inputs (Bot -> Autopilot -> Keyboard Override -> Mouse-Aim Instructor)
 	var pitch_in := 0.0
 	var roll_in := 0.0
 	var yaw_in := 0.0
+
 	if bot_override:
 		pitch_in = clampf(bot_pitch, -1.0, 1.0)
 		roll_in = clampf(bot_roll, -1.0, 1.0)
@@ -375,48 +443,81 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		pitch_in = ap.x
 		roll_in = ap.y
 		yaw_in = ap.z
+		aim_dir = (-b.z).normalized()
 	else:
 		var key_p := Input.get_axis("pitch_down", "pitch_up")
+		if GameState.invert_pitch:
+			key_p = -key_p
 		var key_r := Input.get_axis("roll_left", "roll_right")
-		yaw_in = Input.get_axis("yaw_left", "yaw_right")
-		if GameState.mouse_flight_enabled and not GameState.is_map_open:
-			var vp_size := get_viewport().get_visible_rect().size
-			var mpos := get_viewport().get_mouse_position()
-			var rel := (mpos - vp_size * 0.5) / (minf(vp_size.x, vp_size.y) * 0.42)
-			if rel.length() > 0.04:
-				var m_roll := clampf(rel.x, -1.0, 1.0)
-				var m_pitch := clampf(-rel.y, -1.0, 1.0)
-				roll_in = clampf(m_roll + key_r, -1.0, 1.0)
-				pitch_in = clampf(m_pitch + key_p, -1.0, 1.0)
-			else:
-				roll_in = key_r
-				pitch_in = key_p
-		else:
-			roll_in = key_r
+		var key_y := Input.get_axis("yaw_left", "yaw_right")
+
+		if absf(key_p) > 0.05 or absf(key_r) > 0.05 or absf(key_y) > 0.05:
+			_manual_override_timer = 0.25
 			pitch_in = key_p
+			roll_in = key_r
+			yaw_in = key_y
+			aim_dir = (-b.z).normalized()
+		elif _manual_override_timer > 0.0:
+			_manual_override_timer = maxf(0.0, _manual_override_timer - dt)
+			aim_dir = (-b.z).normalized()
+		elif GameState.control_mode == GameState.ControlMode.MOUSE_AIM:
+			# Zero-drift War Thunder / Ace Combat style FBW Instructor tracking 3D aim_dir
+			var level_w := clampf(b.y.y, 0.0, 1.0)
+			var target_nose := aim_dir
+			if not on_ground and tas_mps > 55.0:
+				target_nose = (aim_dir + Vector3.UP * clampf(trim_alpha * level_w, 0.0, 0.18)).normalized()
 
-	# AoA limiter & smooth FBW surface response
+			var loc := inv_b * target_nose
+			var err_y := atan2(loc.y, maxf(0.15, -loc.z))
+			var err_x := atan2(loc.x, maxf(0.15, -loc.z))
+
+			var fwd_xz := Vector2(-b.z.x, -b.z.z)
+			var aim_xz := Vector2(aim_dir.x, aim_dir.z)
+			var horiz_err := 0.0
+			if fwd_xz.length_squared() > 0.01 and aim_xz.length_squared() > 0.01:
+				horiz_err = fwd_xz.normalized().angle_to(aim_xz.normalized())
+
+			var desired_bank := cur_bank
+			if on_ground:
+				desired_bank = 0.0
+				yaw_in = clampf(horiz_err * 2.5, -0.8, 0.8)
+			else:
+				var vert_fade := clampf((0.92 - absf(aim_dir.y)) / 0.15, 0.0, 1.0)
+				if absf(horiz_err) < 0.06:
+					desired_bank = lerpf(cur_bank, horiz_err * 3.5, vert_fade)
+					yaw_in = clampf(err_x * 3.0, -0.45, 0.45)
+				else:
+					var target_b := clampf(horiz_err * 2.4, -deg_to_rad(78.0), deg_to_rad(78.0))
+					desired_bank = lerpf(cur_bank, target_b, vert_fade)
+					yaw_in = clampf(err_x * 1.4, -0.35, 0.35)
+
+			var bank_err := wrapf(desired_bank - cur_bank, -PI, PI)
+			roll_in = clampf(bank_err * 2.1 - p * 0.52, -1.0, 1.0)
+
+			var world_pitch_err := asin(clampf(target_nose.y, -0.99, 0.99)) - asin(clampf(-b.z.y, -0.99, 0.99))
+			var blended_pitch_err := lerpf(err_y, world_pitch_err, clampf(1.0 - absf(cur_bank) / deg_to_rad(55.0), 0.0, 1.0) * 0.55)
+			pitch_in = clampf(blended_pitch_err * 4.2 - q * 0.62, -0.92, 1.0)
+
+	# Soft AoA & G limiters (skipped under automated bot stress tests if negative/high-G intentional)
 	if aoa_deg > 25.0 and pitch_in > 0.0:
-		pitch_in *= clampf(1.0 - (aoa_deg - 25.0) / 10.0, 0.1, 1.0)
+		pitch_in *= clampf(1.0 - (aoa_deg - 25.0) / 10.0, 0.12, 1.0)
+	if not bot_override and g_load > 8.2 and pitch_in > 0.0:
+		pitch_in *= clampf(1.0 - (g_load - 8.2) / 1.5, 0.2, 1.0)
 
-	ctrl_pitch = lerpf(ctrl_pitch, pitch_in, clampf(dt * 9.0, 0.0, 1.0))
-	ctrl_roll = lerpf(ctrl_roll, roll_in, clampf(dt * 11.0, 0.0, 1.0))
-	ctrl_yaw = lerpf(ctrl_yaw, yaw_in, clampf(dt * 8.0, 0.0, 1.0))
+	ctrl_pitch = lerpf(ctrl_pitch, pitch_in, clampf(dt * 9.5, 0.0, 1.0))
+	ctrl_roll = lerpf(ctrl_roll, roll_in, clampf(dt * 11.5, 0.0, 1.0))
+	ctrl_yaw = lerpf(ctrl_yaw, yaw_in, clampf(dt * 8.5, 0.0, 1.0))
 
-	# Dynamic pressure
-	var qbar := 0.5 * rho * tas_mps * tas_mps
-
-	# Lift curve Cl(alpha): linear + 5th-gen vortex lift up to 26 deg, smooth stall beyond
+	# Lift curve Cl(alpha)
 	var cl_alpha := 4.4 * sin(alpha) * cos(alpha)
 	if absf(alpha) > deg_to_rad(25.0):
 		var stall_t := clampf((absf(alpha) - deg_to_rad(25.0)) / deg_to_rad(18.0), 0.0, 1.0)
 		cl_alpha = lerpf(cl_alpha, 1.15 * sin(2.0 * alpha), stall_t)
 	var flap_cl := flap_anim * 0.42
-	# Ground effect boost below 14m AGL
 	var ge_boost := 1.0 + (0.20 * pow(clampf(1.0 - alt_agl_m / 14.0, 0.0, 1.0), 2.0))
 	var cl := (cl_alpha + flap_cl) * ge_boost
 
-	# Drag curve Cd: parasitic + gear + flap + airbrake + induced + transonic wave drag
+	# Drag curve Cd
 	var cd0 := 0.017 + gear_anim * 0.022 + flap_anim * 0.018 + (0.048 if air_brake_on else 0.0)
 	var cd_induced := (cl * cl) / (PI * 3.25 * 0.82)
 	var cd_wave := 0.030 * exp(-pow((mach - 1.02) / 0.085, 2.0))
@@ -429,16 +530,14 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		var vel_dir := vel / tas_mps
 		var lift_mag := qbar * WING_AREA * cl
 		var drag_mag := qbar * WING_AREA * cd
-		# Lift perpendicular to vel_dir in aircraft symmetry plane (projected up)
 		var wing_right := b.x
 		var lift_dir := wing_right.cross(vel_dir).normalized()
 		if lift_dir.dot(b.y) < 0.0 and cl >= 0.0:
 			lift_dir = -lift_dir
-		# Sideforce from fuselage & vertical tails
 		var side_mag := -qbar * WING_AREA * 0.72 * sin(beta)
 		total_aero_force = lift_dir * lift_mag - vel_dir * drag_mag + wing_right * side_mag
 
-	# Gravity + Engine Thrust
+	# Engine Thrust
 	var thrust_mag := 0.0
 	if engine_on and fuel_pct > 0.0:
 		var rho_ratio := pow(clampf(rho / 1.225, 0.08, 1.0), 0.72)
@@ -452,32 +551,26 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	var thrust_force := -b.z * thrust_mag
 	state.apply_central_force(total_aero_force + thrust_force)
 
-	# Rotational Dynamics & FBW Control Torques (local frame)
-	var omega_loc := inv_b * omega
-	var p := -omega_loc.z  # roll rate (+ = roll right)
-	var q := omega_loc.x   # pitch rate (+ = pitch up)
-	var r := -omega_loc.y  # yaw rate (+ = yaw right)
-
+	# Rotational Dynamics & FBW 1G Auto-Trim Torques (local frame)
 	var ctrl_q := clampf(qbar / 9500.0, 0.14, 1.35)
 	var damp_q := clampf(qbar / 6000.0, 0.10, 2.2)
 
-	# Pitch torque (+X local): pilot demand + AoA weathercock stability + pitch damping + FBW level trim
-	var stab_pitch := -165000.0 * damp_q * (alpha - deg_to_rad(1.1))
-	var damp_pitch := -195000.0 * damp_q * q
-	var cmd_pitch := 420000.0 * ctrl_q * ctrl_pitch
-	# Gentle FBW pitch-rate hold when stick neutral
-	if absf(ctrl_pitch) < 0.05 and not on_ground:
-		cmd_pitch += -125000.0 * q
+	var stab_pitch := -185000.0 * damp_q * (alpha - trim_alpha)
+	var damp_pitch := -205000.0 * damp_q * q
+	var cmd_pitch := 430000.0 * ctrl_q * ctrl_pitch
+	if absf(ctrl_pitch) < 0.04 and not on_ground:
+		cmd_pitch += -145000.0 * q
 
-	# Roll torque (-Z local): pilot roll rate demand + dihedral stability + strong roll damping
-	var cmd_roll := 285000.0 * ctrl_q * ctrl_roll
-	var damp_roll := -98000.0 * damp_q * p
+	var cmd_roll := 315000.0 * ctrl_q * ctrl_roll
+	var damp_roll := -105000.0 * damp_q * p
+	if absf(ctrl_roll) < 0.04 and not on_ground:
+		damp_roll += -25000.0 * p
 	var dihedral := -42000.0 * damp_q * sin(beta)
 
-	# Yaw torque (-Y local): rudder + weathercock directional stability + yaw damper
-	var cmd_yaw := 180000.0 * ctrl_q * ctrl_yaw
-	var weathercock := 155000.0 * damp_q * sin(beta)
-	var damp_yaw := -135000.0 * damp_q * r
+	var cmd_yaw := 185000.0 * ctrl_q * ctrl_yaw
+	var coord_yaw := clampf(-sin(cur_bank) * 0.12, -0.2, 0.2) * (0.0 if on_ground else 1.0)
+	var weathercock := 165000.0 * damp_q * (sin(beta) + coord_yaw * 0.08)
+	var damp_yaw := -145000.0 * damp_q * r
 
 	var torque_loc := Vector3(
 		cmd_pitch + stab_pitch + damp_pitch,
@@ -486,10 +579,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	)
 	state.apply_torque(b * torque_loc)
 
-	# Landing Gear Raycasts & TCG Anadolu Carrier Deck Arresting Hook
 	_process_landing_gear(state, b, pos, vel, dt, terrain_h)
 
-	# Stall & Pull-up alerts + G-load calculation
 	var accel_y := (vel.y - _prev_vel_y) / maxf(0.001, dt)
 	_prev_vel_y = vel.y
 	var net_accel := (total_aero_force + thrust_force) / MASS_KG
@@ -506,7 +597,6 @@ func _compute_autopilot(b: Basis, pos: Vector3, terrain_h: float) -> Vector3:
 	var pitch_rad := asin(clampf(fwd.y, -1.0, 1.0))
 	var roll_rad := atan2(b.x.y, b.y.y)
 
-	# Look ahead 900m for terrain avoidance!
 	var ahead_h := terrain_h
 	if GameState.world_ref and GameState.world_ref.terrain:
 		var look_p := pos + Vector3(fwd.x, 0.0, fwd.z).normalized() * 900.0
@@ -524,7 +614,6 @@ func _process_landing_gear(state: PhysicsDirectBodyState3D, b: Basis, pos: Vecto
 	on_carrier = false
 	var space := state.get_space_state()
 
-	# Crash check if fuselage hits water or terrain directly while gear up / extreme impact
 	if pos.y < -0.5:
 		_trigger_crash("DENİZE ÇARPTIN!")
 		return
@@ -533,7 +622,6 @@ func _process_landing_gear(state: PhysicsDirectBodyState3D, b: Basis, pos: Vecto
 		return
 
 	if gear_anim < 0.75:
-		# Still check body hull raycast against carrier/ground to prevent falling through deck
 		var hull_q := PhysicsRayQueryParameters3D.create(pos + b.y * 0.5, pos - b.y * 0.9, 1 | 2)
 		hull_q.exclude = [get_rid()]
 		var hull_hit := space.intersect_ray(hull_q)
@@ -541,7 +629,6 @@ func _process_landing_gear(state: PhysicsDirectBodyState3D, b: Basis, pos: Vecto
 			_trigger_crash("GÖVDE TEMASI!")
 		return
 
-	# 3 Gear legs in local coordinates (Godot: Nose -Z, Main +Z)
 	var legs: Array[Dictionary] = [
 		{"local": Vector3(0.0, -0.52, -6.45), "rest": 1.32, "k": 210000.0, "c": 36000.0, "is_nose": true},
 		{"local": Vector3(-1.55, -0.45, 1.35), "rest": 1.38, "k": 290000.0, "c": 46000.0, "is_nose": false},
@@ -549,7 +636,6 @@ func _process_landing_gear(state: PhysicsDirectBodyState3D, b: Basis, pos: Vecto
 	]
 
 	var hit_carrier_now := false
-	var contacts := 0
 	for leg in legs:
 		var lpos: Vector3 = leg["local"]
 		var rest_len: float = leg["rest"]
@@ -561,7 +647,6 @@ func _process_landing_gear(state: PhysicsDirectBodyState3D, b: Basis, pos: Vecto
 		if hit.is_empty():
 			continue
 
-		contacts += 1
 		on_ground = true
 		var collider = hit.get("collider")
 		if collider is Node and (collider as Node).is_in_group("carrier_deck"):
@@ -576,7 +661,6 @@ func _process_landing_gear(state: PhysicsDirectBodyState3D, b: Basis, pos: Vecto
 		var spring_f := maxf(0.0, float(leg["k"]) * comp - float(leg["c"]) * v_up)
 		state.apply_force(b.y * spring_f, w_start - pos)
 
-		# Lateral tire grip + rolling / braking friction
 		var v_side := pt_vel.dot(b.x)
 		var lat_f := -b.x * clampf(v_side * 16000.0, -75000.0, 75000.0)
 		var v_fwd := pt_vel.dot(-b.z)
@@ -584,7 +668,6 @@ func _process_landing_gear(state: PhysicsDirectBodyState3D, b: Basis, pos: Vecto
 		var roll_f := b.z * clampf(v_fwd * brake_coeff, -110000.0, 110000.0)
 		state.apply_force(lat_f + roll_f, w_start - pos)
 
-		# Nose wheel steering on deck/runway
 		if bool(leg["is_nose"]) and absf(v_fwd) > 1.0:
 			var steer := ctrl_yaw + ctrl_roll * 0.45
 			state.apply_torque(b.y * (-steer * 65000.0 * clampf(absf(v_fwd) / 25.0, 0.2, 1.0)))
@@ -597,7 +680,6 @@ func _process_landing_gear(state: PhysicsDirectBodyState3D, b: Basis, pos: Vecto
 	elif not on_ground:
 		_gear_was_down_touch = false
 
-	# Carrier Arresting Wire Hook!
 	if hit_carrier_now:
 		var fwd_speed := vel.dot(-b.z)
 		if not _was_on_carrier:
@@ -606,7 +688,6 @@ func _process_landing_gear(state: PhysicsDirectBodyState3D, b: Basis, pos: Vecto
 			if absf(vsi_mps) > 11.5:
 				_trigger_crash("GÜVERTEYE ÇOK SERT ÇARPTIN!")
 				return
-		# Strong arresting cable braking once wheels are on carrier deck & throttle < AB
 		if fwd_speed > 2.5 and throttle_cmd < 0.95:
 			var arrest_f := b.z * minf(MASS_KG * 32.0, MASS_KG * fwd_speed * 2.2)
 			state.apply_central_force(arrest_f)
@@ -635,7 +716,6 @@ func _trigger_crash(reason: String) -> void:
 
 
 func _update_articulated_nodes(delta: float) -> void:
-	# Front-hinged Canopy_Pivot: positive X rotation lifts rear upward cleanly!
 	if _canopy_piv:
 		_canopy_piv.rotation_degrees.x = canopy_anim * 38.0
 	if _ail_l:
@@ -676,12 +756,12 @@ func _update_articulated_nodes(delta: float) -> void:
 
 
 func _update_g_physiology(delta: float) -> void:
-	if g_load > 6.2:
-		g_tolerance = maxf(0.0, g_tolerance - delta * (g_load - 6.0) * 0.16)
+	if g_load > 6.6:
+		g_tolerance = maxf(0.0, g_tolerance - delta * (g_load - 6.3) * 0.16)
 	else:
 		g_tolerance = minf(1.0, g_tolerance + delta * 0.35)
 
-	var target_bo := clampf(1.0 - g_tolerance * 1.35, 0.0, 0.96) if g_load > 6.8 else 0.0
+	var target_bo := clampf(1.0 - g_tolerance * 1.35, 0.0, 0.96) if g_load > 7.2 else 0.0
 	if g_load > 9.5:
 		target_bo = maxf(target_bo, 0.72)
 	g_blackout = lerpf(g_blackout, target_bo, clampf(delta * 3.5, 0.0, 1.0))
@@ -707,7 +787,6 @@ func _cycle_target_lock() -> void:
 
 func _update_radar_lock(delta: float) -> void:
 	if locked_target == null or not is_instance_valid(locked_target):
-		# Auto-acquire nearest drone in front cone if none selected
 		var drones := get_tree().get_nodes_in_group("target_drones")
 		var fwd := -global_transform.basis.z
 		var best_dist := 18000.0
@@ -801,6 +880,8 @@ func get_flight_telemetry() -> Dictionary:
 		"locked_target": locked_target,
 		"lock_progress": lock_progress,
 		"flight_path_vel": linear_velocity,
+		"aim_dir": aim_dir,
+		"control_mode": GameState.control_mode,
 	}
 
 

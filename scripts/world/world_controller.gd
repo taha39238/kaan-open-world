@@ -22,9 +22,20 @@ const GOKDOGAN_SCENE := preload("res://scenes/weapons/gokdogan.tscn")
 @onready var pause_menu_ui: PauseMenuUI = $PauseMenuUI
 
 
+var clouds_3d: CloudField = null
+var scenery: WorldScenery = null
+
+
 func _ready() -> void:
 	GameState.world_ref = self
 	_place_landmarks()
+	clouds_3d = CloudField.new()
+	clouds_3d.name = "CloudField3D"
+	add_child(clouds_3d)
+	scenery = WorldScenery.new()
+	scenery.name = "WorldScenery"
+	add_child(scenery)
+	scenery.setup(terrain)
 	_spawn_target_drones()
 	if atmosphere and terrain:
 		terrain.update_sun_params(atmosphere.get_sun_direction(), atmosphere.get_sun_color())
@@ -48,21 +59,38 @@ func _ready() -> void:
 
 	var args := OS.get_cmdline_user_args()
 	if "--test-m3" in args:
+		GameState.qa_mode = true
+		GameState.sync_mouse_capture()
 		call_deferred("_run_m3_physics_test")
 		return
 	if "--test-m4" in args:
+		GameState.qa_mode = true
+		GameState.sync_mouse_capture()
 		call_deferred("_run_m4_combat_test")
 		return
 	if "--test-m5" in args:
+		GameState.qa_mode = true
+		GameState.sync_mouse_capture()
 		call_deferred("_run_m5_m6_smoke_test")
 		return
 	if "--qa-run" in args:
+		GameState.qa_mode = true
+		GameState.sync_mouse_capture()
 		var qa := QAHarness.new()
 		add_child(qa)
 		qa.call_deferred("run_full_qa", self)
 		return
 
 	apply_scenario(GameState.Scenario.FREE_FLIGHT_AIR)
+	GameState.sync_mouse_capture()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		GameState.sync_mouse_capture()
+	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		if DisplayServer.get_name() != "headless":
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
 func _place_landmarks() -> void:
@@ -205,6 +233,13 @@ func apply_scenario(scenario: int) -> void:
 			kaan.reset_to_pose(rw_p, 0.0, 0.0, true, true)
 			GameState.notify("PİSTTEN KALKIŞ", "W: Gaz / Art Yakıcı · Kanopiyi Kapat (K)")
 			AudioManager.play_radio("12_pist_kalkis", "Sarıyar Kule, rüzgar sakin, pist sıfır dokuzdan kalkış serbest.", "SARIYAR KULE")
+		GameState.Scenario.VIADUCT_LOW_PASS:
+			GameState.set_time_of_day(17.35)
+			var vd_p: Vector3 = scenery.viaduct_pos if scenery else Vector3(2750.0, 0.0, 4500.0)
+			kaan.reset_to_pose(vd_p + Vector3(0.0, 38.0, 1450.0), 0.0, 240.0, false, true)
+			GameState.notify("VİYADÜK ALÇAK GEÇİŞİ", "Kemer Viyadüğü Altından Mach 0.85 ile Geç!")
+			AudioManager.play_radio("04_alcak_ucus", "İrtifa çok düşük, engellere dikkat KAAN!", "HAREKÂT")
+	GameState.sync_mouse_capture()
 
 
 func grade_carrier_landing(world_pos: Vector3, sink_mps: float, rollout_mps: float) -> void:
@@ -245,6 +280,7 @@ func _run_m5_m6_smoke_test() -> void:
 		GameState.Scenario.DRONE_INTERCEPT,
 		GameState.Scenario.NIGHT_FLIGHT,
 		GameState.Scenario.RUNWAY_TAKEOFF,
+		GameState.Scenario.VIADUCT_LOW_PASS,
 	]:
 		apply_scenario(sc)
 		await get_tree().process_frame

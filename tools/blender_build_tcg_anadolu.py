@@ -1,12 +1,9 @@
-"""Build TCG Anadolu (L-400) LHD Carrier in Blender 4.5 and export to GLB.
+"""Build Upgraded TCG Anadolu (L-400) LHD Carrier in Blender 4.5 and export to GLB.
 
-Real dimensions:
-  - Length: 231.0 m (y = -115.5 stern .. +115.5 bow)
-  - Beam (deck width): 32.0 m (x = -16 .. +16)
-  - Flight deck height above sea (z=0): 21.0 m
-  - Authentic 12-deg bow ski-jump ramp rising from y=+68m (z=21.0m) to y=+114m (z=27.2m)
-  - Starboard island superstructure (x = +10.2 .. +15.8, y = -28 .. +32)
-  - Optical Landing System (OLS) & night deck perimeter lighting meshes
+V2 Upgrade:
+  - Detailed SMART-S stealth radar array, twin Phalanx CIWS turrets, deck crane
+  - 3 compact TB3 UCAVs parked strictly starboard (x = +8..+12m), leaving port lane 100% open
+  - 180m translucent foamy sea wake behind stern
 """
 
 import math
@@ -34,13 +31,16 @@ def load_img(path: Path, cs="sRGB"):
     return img
 
 
-def make_mat_pbr(name, color, rough=0.65, metal=0.25, emit=None, emit_strength=0.0):
+def make_mat_pbr(name, color, rough=0.65, metal=0.25, emit=None, emit_strength=0.0, alpha=1.0):
     m = bpy.data.materials.new(name)
     m.use_nodes = True
     b = m.node_tree.nodes["Principled BSDF"]
     b.inputs["Base Color"].default_value = color
     b.inputs["Roughness"].default_value = rough
     b.inputs["Metallic"].default_value = metal
+    if alpha < 0.99:
+        m.blend_method = "BLEND" if hasattr(m, "blend_method") else "HASHED"
+        b.inputs["Alpha"].default_value = alpha
     if emit and "Emission Color" in b.inputs:
         b.inputs["Emission Color"].default_value = emit
         b.inputs["Emission Strength"].default_value = emit_strength
@@ -65,8 +65,8 @@ def make_deck_mat():
 
 def add_box(name, size, loc, mat, parent, rot_deg=(0, 0, 0)):
     bm = bmesh.new()
-    bmesh.ops.create_cube(bm, size=1.0)
-    bmesh.ops.scale(bm, vec=size, verts=bm.verts)
+    ret = bmesh.ops.create_cube(bm, size=1.0)
+    bmesh.ops.scale(bm, vec=size, verts=ret["verts"])
     mesh = bpy.data.meshes.new(name)
     bm.to_mesh(mesh)
     bm.free()
@@ -79,9 +79,22 @@ def add_box(name, size, loc, mat, parent, rot_deg=(0, 0, 0)):
     return obj
 
 
-def build_hull_and_deck(root, m_hull, m_deck, m_dark):
-    # Main ship hull lofted along Y from stern (-115) to bow (+115)
-    # Keep hull top strictly 0.65m below FlightDeck so hull never pokes through curved ski-jump!
+def add_cyl(name, r1, r2, height, segs, loc, mat, parent, rot_deg=(0, 0, 0)):
+    bm = bmesh.new()
+    ret = bmesh.ops.create_cone(bm, cap_ends=True, segments=segs, radius1=r1, radius2=r2, depth=height)
+    mesh = bpy.data.meshes.new(name)
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    obj.location = Vector(loc)
+    obj.rotation_euler = Euler([math.radians(a) for a in rot_deg], "XYZ")
+    obj.data.materials.append(mat)
+    obj.parent = parent
+    return obj
+
+
+def build_hull_and_deck(root, m_hull, m_deck, m_dark, m_wake):
     bm = bmesh.new()
     secs = [
         (-115.0, 12.2, 15.6, 20.4),
@@ -120,7 +133,6 @@ def build_hull_and_deck(root, m_hull, m_deck, m_dark):
     hull_o.data.materials.append(m_hull)
     hull_o.parent = root
 
-    # Flight Deck top plate with exact 0..1 UVs (V=0 at bow +114, V=1 at stern -115)
     bm_d = bmesh.new()
     deck_secs = [
         (114.0, 12.2, 27.25),
@@ -142,7 +154,6 @@ def build_hull_and_deck(root, m_hull, m_deck, m_dark):
         f = bm_d.faces.new((r0[0], r1[0], r1[1], r0[1]))
         v0 = (114.0 - y0) / 229.0
         v1 = (114.0 - y1) / 229.0
-        # Remember Blender image V=1 is top (bow L-400 text), V=0 is bottom (stern)
         uvs = [(0.0, 1.0 - v0), (0.0, 1.0 - v1), (1.0, 1.0 - v1), (1.0, 1.0 - v0)]
         for lp, uv in zip(f.loops, uvs):
             lp[uv_l].uv = uv
@@ -155,12 +166,28 @@ def build_hull_and_deck(root, m_hull, m_deck, m_dark):
     deck_o.data.materials.append(m_deck)
     deck_o.parent = root
 
-    # Stern well-deck opening silhouette
     add_box("SternGate", (12.0, 1.0, 7.5), (0.0, -114.6, 5.5), m_dark, root)
 
+    # Sculpted Stern Sea Wake quad with exact [0..1] UVs for feathered wave shader
+    bm_w = bmesh.new()
+    uv_lay = bm_w.loops.layers.uv.new("UVMap")
+    v0 = bm_w.verts.new((-9.5, -114.0, 0.22))
+    v1 = bm_w.verts.new((9.5, -114.0, 0.22))
+    v2 = bm_w.verts.new((22.0, -245.0, 0.22))
+    v3 = bm_w.verts.new((-22.0, -245.0, 0.22))
+    face_w = bm_w.faces.new((v0, v1, v2, v3))
+    for loop, uv_co in zip(face_w.loops, [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]):
+        loop[uv_lay].uv = uv_co
+    wmesh = bpy.data.meshes.new("CarrierWake")
+    bm_w.to_mesh(wmesh)
+    bm_w.free()
+    wo = bpy.data.objects.new("CarrierWake", wmesh)
+    bpy.context.collection.objects.link(wo)
+    wo.data.materials.append(m_wake)
+    wo.parent = root
 
-def build_island(root, m_hull, m_glass, m_dark, m_red, m_white):
-    # Starboard Island Superstructure (x = +12.5, y = -8 .. +32, above deck z=21.0)
+
+def build_island_and_deck_assets(root, m_hull, m_glass, m_dark, m_red, m_white):
     isl = bpy.data.objects.new("Starboard_Island", None)
     bpy.context.collection.objects.link(isl)
     isl.parent = root
@@ -172,14 +199,29 @@ def build_island(root, m_hull, m_glass, m_dark, m_red, m_white):
     add_box("IslandBridge2", (4.2, 18.0, 3.8), (-0.1, 1.0, 13.6), m_hull, isl)
     add_box("BridgeWindows2", (4.4, 11.0, 1.3), (-0.2, 3.5, 13.8), m_glass, isl)
 
-    # Exhaust Funnel & Radomes
     add_box("Funnel", (3.6, 7.5, 6.2), (0.2, -10.0, 12.2), m_dark, isl)
     add_box("RadarMast", (2.4, 4.0, 7.5), (0.0, 3.0, 19.2), m_hull, isl)
-    add_box("RadarArray", (3.2, 3.2, 2.4), (0.0, 3.0, 23.6), m_white, isl)
+    add_box("RadarArray", (3.6, 3.2, 2.6), (0.0, 3.0, 23.6), m_white, isl)
+    add_box("SMARTS_Dish", (5.8, 1.6, 1.8), (0.0, 3.0, 26.2), m_white, isl)
+
+    # Deck Crane near Island Stern
+    add_cyl("DeckCranePed", 0.7, 0.6, 4.2, 8, (1.5, -24.0, 2.1), m_white, isl)
+    add_box("DeckCraneBoom", (0.7, 9.5, 0.7), (1.5, -28.0, 5.8), m_white, isl, (22.0, 0.0, 0.0))
 
     # Turkish Flag on mast
     add_box("FlagPole", (0.14, 0.14, 6.5), (0.0, -2.0, 25.5), m_dark, isl)
     add_box("TurkishFlag", (0.06, 4.5, 2.8), (0.0, -4.3, 27.2), m_red, isl)
+
+    # Twin Phalanx CIWS Sponson Defense Turrets (Starboard Bow & Port Stern)
+    for cname, cx, cy, cz in [("BowCIWS", 12.8, 62.0, 21.8), ("SternCIWS", -13.6, -106.0, 18.8)]:
+        add_cyl(f"{cname}_Dome", 1.1, 0.9, 2.6, 10, (cx, cy, cz + 1.3), m_white, root)
+        add_cyl(f"{cname}_Gun", 0.25, 0.15, 2.4, 6, (cx, cy + (1.4 if cy > 0 else -1.4), cz + 0.8), m_dark, root, (78.0, 0.0, 0.0))
+
+    # 3 Compact Starboard-Parked TB3 UCAVs (strictly x = +10.2 .. +11.6m -> port landing lane 100% OPEN!)
+    for idx, py in enumerate([-62.0, -42.0, 48.0]):
+        ux = 10.6
+        add_cyl(f"TB3_Fuse_{idx}", 0.55, 0.15, 7.6, 8, (ux, py, 21.6), m_hull, root, (-90.0, 0.0, 0.0))
+        add_box(f"TB3_Wing_{idx}", (11.0, 1.4, 0.12), (ux, py + 0.2, 21.75), m_hull, root)
 
 
 def build_deck_lights_and_anchors(root):
@@ -187,19 +229,15 @@ def build_deck_lights_and_anchors(root):
     m_led_r = make_mat_pbr("DeckLight_Red", (1.0, 0.18, 0.12, 1.0), 0.3, 0.0, (1.0, 0.2, 0.12, 1.0), 4.5)
     m_led_w = make_mat_pbr("DeckLight_Amber", (1.0, 0.85, 0.45, 1.0), 0.3, 0.0, (1.0, 0.82, 0.4, 1.0), 4.0)
 
-    # Port & Starboard perimeter runway edge LEDs
     for y in range(-105, 85, 16):
         add_box(f"DeckLED_L_{y}", (0.45, 0.45, 0.25), (-15.2, float(y), 21.12), m_led_g, root)
         if abs(y - 4) > 22:
             add_box(f"DeckLED_R_{y}", (0.45, 0.45, 0.25), (15.2, float(y), 21.12), m_led_g, root)
-    # Centerline approach flush lights & stern lineup lights
     for y in range(-110, 65, 22):
         add_box(f"CenterLED_{y}", (0.5, 0.8, 0.12), (-2.5, float(y), 21.08), m_led_w, root)
-    # Optical Landing System (meatball rack) on port side
     add_box("OLS_Frame", (1.6, 0.4, 2.2), (-14.8, -42.0, 22.3), m_led_r, root)
     add_box("OLS_Meatball", (0.7, 0.5, 0.7), (-14.8, -42.2, 22.3), m_led_g, root)
 
-    # Landing zone reference anchor
     lza = bpy.data.objects.new("Landing_Zone_Anchor", None)
     bpy.context.collection.objects.link(lza)
     lza.parent = root
@@ -243,18 +281,19 @@ def render_qa_shots():
 
 def main():
     clear_scene()
-    m_hull = make_mat_pbr("Anadolu_HullGrey", (0.36, 0.39, 0.43, 1.0), 0.62, 0.30)
+    m_hull = make_mat_pbr("Anadolu_HullGrey", (0.38, 0.41, 0.45, 1.0), 0.60, 0.28)
     m_dark = make_mat_pbr("Anadolu_Dark", (0.10, 0.11, 0.12, 1.0), 0.72, 0.35)
     m_glass = make_mat_pbr("Anadolu_BridgeGlass", (0.04, 0.08, 0.12, 1.0), 0.12, 0.25)
     m_red = make_mat_pbr("Anadolu_Red", (0.78, 0.06, 0.12, 1.0), 0.65, 0.0)
-    m_white = make_mat_pbr("Anadolu_RadarWhite", (0.78, 0.80, 0.82, 1.0), 0.48, 0.05)
+    m_white = make_mat_pbr("Anadolu_RadarWhite", (0.82, 0.84, 0.86, 1.0), 0.45, 0.05)
+    m_wake = make_mat_pbr("Anadolu_WakeFoam", (0.86, 0.92, 0.96, 1.0), 0.65, 0.0, alpha=0.58)
     m_deck = make_deck_mat()
 
     root = bpy.data.objects.new("TCG_Anadolu_Root", None)
     bpy.context.collection.objects.link(root)
 
-    build_hull_and_deck(root, m_hull, m_deck, m_dark)
-    build_island(root, m_hull, m_glass, m_dark, m_red, m_white)
+    build_hull_and_deck(root, m_hull, m_deck, m_dark, m_wake)
+    build_island_and_deck_assets(root, m_hull, m_glass, m_dark, m_red, m_white)
     build_deck_lights_and_anchors(root)
 
     render_qa_shots()
@@ -268,7 +307,7 @@ def main():
         export_normals=True,
         export_materials="EXPORT",
     )
-    print(f"Exported TCG Anadolu GLB to {OUT_GLB}")
+    print(f"Exported upgraded TCG Anadolu GLB to {OUT_GLB}")
 
 
 if __name__ == "__main__":
