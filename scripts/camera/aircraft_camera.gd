@@ -36,6 +36,9 @@ var _orbit_dist: float = 24.0
 var _cockpit_look_yaw: float = 0.0
 var _cockpit_look_pitch: float = -0.05
 var _free_looking: bool = false
+var _gp_free_looking: bool = false
+var _gp_look_return_timer: float = 0.0
+var _gp_cockpit_used: bool = false
 var _free_yaw: float = 0.0
 var _free_pitch: float = 0.12
 var _crash_active: bool = false
@@ -50,7 +53,7 @@ func _ready() -> void:
 
 
 func is_free_looking() -> bool:
-	return _free_looking
+	return _free_looking or _gp_free_looking
 
 
 func bind_aircraft(aircraft: Node3D, anchor: Node3D) -> void:
@@ -68,6 +71,9 @@ func snap_immediately() -> void:
 	_cam_up = basis.y.normalized()
 	_free_yaw = 0.0
 	_free_pitch = 0.10
+	_gp_free_looking = false
+	_gp_look_return_timer = 0.0
+	_gp_cockpit_used = false
 	_crash_active = false
 	missile_cam_active = false
 	_chase_pos = pos + basis.z * 16.5 + basis.y * 2.95
@@ -160,6 +166,25 @@ func _update_transform(delta: float, telemetry: Dictionary) -> void:
 		buffet += 0.045
 	var total_shake: float = clampf(_trauma * _trauma + buffet * 0.25, 0.0, 0.85)
 
+	var gp_look: Vector2 = GameState.get_gamepad_look_axis()
+	if gp_look.length() > 0.01:
+		_gp_free_looking = true
+		_gp_look_return_timer = 0.65
+		if mode == Mode.ORBIT:
+			_orbit_yaw -= gp_look.x * 2.2 * delta
+			_orbit_pitch = clampf(_orbit_pitch + gp_look.y * 1.6 * delta, -0.75, 1.25)
+		elif mode == Mode.COCKPIT:
+			_gp_cockpit_used = true
+			_cockpit_look_yaw = clampf(_cockpit_look_yaw - gp_look.x * 2.4 * delta, -1.9, 1.9)
+			_cockpit_look_pitch = clampf(_cockpit_look_pitch - gp_look.y * 1.8 * delta, -0.55, 1.20)
+		elif mode == Mode.CHASE:
+			_free_yaw -= gp_look.x * 2.4 * delta
+			_free_pitch = clampf(_free_pitch + gp_look.y * 1.6 * delta, -0.45, 1.15)
+	elif _gp_look_return_timer > 0.0:
+		_gp_look_return_timer = maxf(0.0, _gp_look_return_timer - delta)
+		if _gp_look_return_timer <= 0.0:
+			_gp_free_looking = false
+
 	var ac_pos: Vector3 = target_aircraft.global_position
 
 	if crashed:
@@ -210,6 +235,11 @@ func _update_transform(delta: float, telemetry: Dictionary) -> void:
 
 	if mode == Mode.COCKPIT and is_instance_valid(cockpit_anchor):
 		near = 0.04
+		if _gp_cockpit_used and not _free_looking and not _gp_free_looking:
+			_cockpit_look_yaw = lerpf(_cockpit_look_yaw, 0.0, clampf(delta * 6.5, 0.0, 1.0))
+			_cockpit_look_pitch = lerpf(_cockpit_look_pitch, -0.05, clampf(delta * 6.5, 0.0, 1.0))
+			if absf(_cockpit_look_yaw) < 0.005 and absf(_cockpit_look_pitch + 0.05) < 0.005:
+				_gp_cockpit_used = false
 		var eye_pos := cockpit_anchor.global_position
 		var g_sag := clampf((g_load - 1.0) * 0.008, -0.02, 0.05)
 		eye_pos -= up * g_sag
@@ -225,7 +255,7 @@ func _update_transform(delta: float, telemetry: Dictionary) -> void:
 		var dist := lerpf(14.8, 18.2, clampf((speed_mps - 100.0) / 350.0, 0.0, 1.0))
 		var g_offset := clampf((g_load - 1.0) * 0.22, -0.45, 1.55)
 
-		if not _free_looking:
+		if not is_free_looking():
 			_free_yaw = lerpf(_free_yaw, 0.0, clampf(delta * 8.0, 0.0, 1.0))
 			_free_pitch = lerpf(_free_pitch, 0.10, clampf(delta * 8.0, 0.0, 1.0))
 
@@ -238,7 +268,7 @@ func _update_transform(delta: float, telemetry: Dictionary) -> void:
 
 		var desired_pos := ac_pos
 		var desired_look := ac_pos + fwd * 18.0 + up * 0.9
-		if _free_looking or absf(_free_yaw) > 0.015:
+		if is_free_looking() or absf(_free_yaw) > 0.015:
 			var free_b := ac_basis.rotated(up, _free_yaw)
 			free_b = free_b.rotated(free_b.x, -_free_pitch)
 			desired_pos = ac_pos + free_b.z * dist + free_b.y * (1.8 + g_offset * 0.4)
@@ -264,10 +294,10 @@ func _update_transform(delta: float, telemetry: Dictionary) -> void:
 		fov = lerpf(fov, target_fov, clampf(delta * 4.5, 0.0, 1.0))
 	elif mode == Mode.TAIL_CLOSE:
 		near = 0.15
-		var desired_pos := ac_pos - fwd * 10.6 + up * 1.95
+		var desired_pos := ac_pos - fwd * 16.8 + up * 2.10
 		global_position = desired_pos
-		look_at(ac_pos + fwd * 8.0 + up * 0.45, up.lerp(Vector3.UP, 0.25).normalized())
-		fov = lerpf(fov, 72.0 if ab_active else 63.0, clampf(delta * 6.0, 0.0, 1.0))
+		look_at(ac_pos - fwd * 2.8 + up * 0.25, up.lerp(Vector3.UP, 0.25).normalized())
+		fov = lerpf(fov, 66.0 if ab_active else 58.0, clampf(delta * 6.0, 0.0, 1.0))
 	elif mode == Mode.WING_CINEMATIC:
 		near = 0.15
 		global_position = ac_pos + right * 9.8 - fwd * 7.2 + up * 2.5

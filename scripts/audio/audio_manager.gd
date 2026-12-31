@@ -48,33 +48,34 @@ func _setup_audio_buses() -> void:
 	AudioServer.add_bus_effect(_ext_bus_idx, _ext_lpf, 0)
 
 
-func _load_streams() -> void:
-	var loop_names := ["jet_idle", "jet_mil", "afterburner_roar", "wind_rush", "g_breath", "ocean_ambience", "cannon_loop"]
-	var sfx_dir := DirAccess.open(SFX_PATH)
-	if sfx_dir:
-		sfx_dir.list_dir_begin()
-		var fname := sfx_dir.get_next()
-		while fname != "":
-			if fname.ends_with(".ogg"):
-				var key := fname.get_basename()
-				var stream := ResourceLoader.load(SFX_PATH + fname)
+func _load_ogg_dir(dir_path: String, target: Dictionary, loop_names: Array = []) -> void:
+	var dir := DirAccess.open(dir_path)
+	if dir == null:
+		return
+	dir.list_dir_begin()
+	var fname := dir.get_next()
+	while fname != "":
+		var clean := fname
+		if clean.ends_with(".import"):
+			clean = clean.trim_suffix(".import")
+		elif clean.ends_with(".remap"):
+			clean = clean.trim_suffix(".remap")
+		if clean.ends_with(".ogg"):
+			var key := clean.get_basename()
+			if not target.has(key):
+				var stream := ResourceLoader.load(dir_path + clean)
 				if stream is AudioStreamOggVorbis and key in loop_names:
 					(stream as AudioStreamOggVorbis).loop = true
 				if stream:
-					_sfx_streams[key] = stream
-			fname = sfx_dir.get_next()
+					target[key] = stream
+		fname = dir.get_next()
+	dir.list_dir_end()
 
-	var rad_dir := DirAccess.open(RADIO_PATH)
-	if rad_dir:
-		rad_dir.list_dir_begin()
-		var rname := rad_dir.get_next()
-		while rname != "":
-			if rname.ends_with(".ogg"):
-				var rkey := rname.get_basename()
-				var rs := ResourceLoader.load(RADIO_PATH + rname)
-				if rs:
-					_radio_streams[rkey] = rs
-			rname = rad_dir.get_next()
+
+func _load_streams() -> void:
+	var loop_names := ["jet_idle", "jet_mil", "afterburner_roar", "wind_rush", "g_breath", "ocean_ambience", "cannon_loop"]
+	_load_ogg_dir(SFX_PATH, _sfx_streams, loop_names)
+	_load_ogg_dir(RADIO_PATH, _radio_streams)
 
 
 func _make_loop_player(key: String, bus_name: String) -> AudioStreamPlayer:

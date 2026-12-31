@@ -1,13 +1,61 @@
 class_name PauseMenuUI
 extends CanvasLayer
 
+const _GUIDE_KBM_TEXT := """UÇUŞ & KAMERA:
+  Akıllı Fare: Nişan halkasını yönlendir, KAAN otomatik hizalanır
+  Sağ Tık (Basılı): Kokpit / Dış Kamerada Serbest Bakış
+  W / S veya Tekerlek: Gaz / Art Yakıcı (%0–%120)
+  A / D veya Ok Tuşları: Manuel Yatış / Yunuslama   |   Q / E: Dümen
+  U: Fare / Klavye / Gamepad Geçişi   |   C / V: 5 Kamera / Füze
+
+SİSTEMLER & İNİŞ:
+  G / F: İniş Takımı / Flap   |   J: Yakalama Kancası (TCG Anadolu)
+  B / X: Tekerlek Freni / Hava Freni   |   K / I: Kanopi / Motor
+  O: Otopilot (Kanat Düzle)   |   H: HUD Yoğunluğu (Sade / Taktik / Gizli)
+
+MUHAREBE & SAVUNMA:
+  Tab: Hedef Kilitle   |   1: Silah Seç (Gökdoğan / Bozdoğan / 20mm)
+  Enter / KP Enter: Füze Ateşle (veya Kaza Sonrası Yeniden Dene)
+  Boşluk / Sol Tık: 20mm Top   |   Z: Flare Karşı Tedbir Atışı
+
+DÜNYA & KAYIT:
+  M: Taktik Harita   |   F12: Fotoğraf Modu   |   R: 60 sn Tekrar
+  L: Gece Uçuş İzi   |   T: Günün Saati   |   F3: FPS   |   F11: Ekran   |   Esc: Menü"""
+
+const _GUIDE_GP_TEXT := """UÇUŞ & KAMERA:
+  Sol Analog: Yatış & Yunuslama (Geri Çek = Burun Yukarı)
+  Sağ Analog: Kokpit / Dış Kamerada Serbest Bakış
+  RT (R2) / LT (L2): Gaz & Art Yakıcı (%0–%120) / Yerde Fren
+  LB (L1) / RB (R1): Dümen (Sol / Sağ) ve Pist Yönlendirme
+  R3 (Sağ Çubuk Bas): 5 Kamera Geçişi
+
+MUHAREBE & SAVUNMA:
+  A (×): 20mm Döner Top (Basılı) / Kaza Sonrası Yeniden Dene
+  B (○): Füze Ateşle (Gökdoğan / Bozdoğan) / Menüde Geri
+  X (□): Silah Seç (Gökdoğan / Bozdoğan / 20mm)
+  Y (△): Hedef Kilitle / Hedef Değiştir
+  L3 (Sol Çubuk Bas): Flare Karşı Tedbir Atışı
+
+SİSTEMLER & MENÜ:
+  D-Pad Yukarı / Aşağı: Otopilot (Kanat Düzle) / İniş Takımı & Kanca
+  D-Pad Sol / Sağ: Flap / Hava Freni
+  Back (View/Share): Taktik Harita   |   Start (Menu/Options): Menü"""
+
 var _panel: PanelContainer = null
 var _grade_lbl: Label = null
+var _gp_status_lbl: Label = null
 var _time_lbl: Label = null
+var _btn_resume: Button = null
 var _btn_ctrl: Button = null
 var _btn_inv: Button = null
 var _btn_hud: Button = null
 var _btn_screen: Button = null
+var _btn_vib: Button = null
+var _btn_gp_sens: Button = null
+var _btn_tab_kbm: Button = null
+var _btn_tab_gp: Button = null
+var _controls_lbl: Label = null
+var _guide_tab_gp: bool = false
 var _scenario_btns: Dictionary = {}
 var _quality_btns: Dictionary = {}
 
@@ -22,6 +70,9 @@ func _ready() -> void:
 	visible = false
 	_init_styles()
 	_build_ui()
+	GameState.gamepad_connection_changed.connect(func(_c: bool, _n: String) -> void:
+		_refresh_setting_labels()
+	)
 
 
 func _init_styles() -> void:
@@ -110,12 +161,17 @@ func _build_ui() -> void:
 	_grade_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.34))
 	title_box.add_child(_grade_lbl)
 
-	var btn_resume := Button.new()
-	btn_resume.text = "UÇUŞA DEVAM ET (Esc)"
-	btn_resume.custom_minimum_size = Vector2(190.0, 38.0)
-	_style_button(btn_resume, true, 14)
-	btn_resume.pressed.connect(toggle_pause)
-	hdr.add_child(btn_resume)
+	_gp_status_lbl = Label.new()
+	_gp_status_lbl.add_theme_font_size_override("font_size", 12)
+	_gp_status_lbl.add_theme_color_override("font_color", Color(0.58, 0.76, 0.82))
+	title_box.add_child(_gp_status_lbl)
+
+	_btn_resume = Button.new()
+	_btn_resume.text = "UÇUŞA DEVAM ET (Esc)"
+	_btn_resume.custom_minimum_size = Vector2(190.0, 38.0)
+	_style_button(_btn_resume, true, 14)
+	_btn_resume.pressed.connect(toggle_pause)
+	hdr.add_child(_btn_resume)
 
 	var btn_quit := Button.new()
 	btn_quit.text = "ÇIKIŞ"
@@ -242,6 +298,35 @@ func _build_ui() -> void:
 	)
 	set_row.add_child(_btn_hud)
 
+	var gp_row := HBoxContainer.new()
+	gp_row.add_theme_constant_override("separation", 8)
+	left.add_child(gp_row)
+
+	_btn_vib = Button.new()
+	_btn_vib.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_style_button(_btn_vib, false, 12)
+	_btn_vib.pressed.connect(func() -> void:
+		GameState.gamepad_vibration_enabled = not GameState.gamepad_vibration_enabled
+		if not GameState.gamepad_vibration_enabled:
+			GameState.stop_gamepad_rumble()
+		_refresh_setting_labels()
+	)
+	gp_row.add_child(_btn_vib)
+
+	_btn_gp_sens = Button.new()
+	_btn_gp_sens.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_style_button(_btn_gp_sens, false, 12)
+	_btn_gp_sens.pressed.connect(func() -> void:
+		if absf(GameState.gamepad_sensitivity - 0.75) < 0.05:
+			GameState.gamepad_sensitivity = 1.0
+		elif absf(GameState.gamepad_sensitivity - 1.0) < 0.05:
+			GameState.gamepad_sensitivity = 1.30
+		else:
+			GameState.gamepad_sensitivity = 0.75
+		_refresh_setting_labels()
+	)
+	gp_row.add_child(_btn_gp_sens)
+
 	left.add_child(_make_section_label("GÖRÜNTÜ KALİTESİ"))
 	var q_row := HBoxContainer.new()
 	q_row.add_theme_constant_override("separation", 8)
@@ -267,6 +352,30 @@ func _build_ui() -> void:
 
 	right.add_child(_make_section_label("TÜRKÇE KONTROL & MUHAREBE TUŞ REHBERİ"))
 
+	var tab_row := HBoxContainer.new()
+	tab_row.add_theme_constant_override("separation", 8)
+	right.add_child(tab_row)
+
+	_btn_tab_kbm = Button.new()
+	_btn_tab_kbm.text = "KLAVYE / FARE"
+	_btn_tab_kbm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_style_button(_btn_tab_kbm, true, 12)
+	_btn_tab_kbm.pressed.connect(func() -> void:
+		_guide_tab_gp = false
+		_refresh_setting_labels()
+	)
+	tab_row.add_child(_btn_tab_kbm)
+
+	_btn_tab_gp = Button.new()
+	_btn_tab_gp.text = "GAMEPAD (XBOX / PS)"
+	_btn_tab_gp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_style_button(_btn_tab_gp, false, 12)
+	_btn_tab_gp.pressed.connect(func() -> void:
+		_guide_tab_gp = true
+		_refresh_setting_labels()
+	)
+	tab_row.add_child(_btn_tab_gp)
+
 	var guide_panel := PanelContainer.new()
 	var gsb := StyleBoxFlat.new()
 	gsb.bg_color = Color(0.02, 0.04, 0.055, 0.86)
@@ -277,33 +386,14 @@ func _build_ui() -> void:
 	guide_panel.add_theme_stylebox_override("panel", gsb)
 	right.add_child(guide_panel)
 
-	var controls := Label.new()
-	controls.text = """UÇUŞ & KAMERA:
-  Akıllı Fare: Nişan halkasını yönlendir, KAAN otomatik hizalanır
-  Sağ Tık (Basılı): Kokpit / Dış Kamerada Serbest Bakış
-  W / S veya Tekerlek: Gaz / Art Yakıcı (%0–%120)
-  A / D veya Ok Tuşları: Manuel Yatış / Yunuslama   |   Q / E: Dümen
-  U: Akıllı Fare / Klavye Geçişi   |   C / V: 5 Kamera / Füze Kamerası
-
-SİSTEMLER & İNİŞ:
-  G / F: İniş Takımı / Flap   |   J: Yakalama Kancası (TCG Anadolu)
-  B / X: Tekerlek Freni / Hava Freni   |   K / I: Kanopi / Motor
-  O: Otopilot (Kanat Düzle)   |   H: HUD Yoğunluğu (Sade / Taktik / Gizli)
-
-MUHAREBE & SAVUNMA:
-  Tab: Hedef Kilitle   |   1: Silah Seç (Gökdoğan / Bozdoğan / 20mm)
-  Enter / KP Enter: Füze Ateşle (veya Kaza Sonrası Yeniden Dene)
-  Boşluk / Sol Tık: 20mm Top   |   Z: Flare Karşı Tedbir Atışı
-
-DÜNYA & KAYIT:
-  M: Taktik Harita   |   F12: Fotoğraf Modu   |   R: 60 sn Tekrar
-  L: Gece Uçuş İzi   |   T: Günün Saati   |   F3: FPS   |   F11: Ekran   |   Esc: Menü"""
-	controls.add_theme_font_size_override("font_size", 12)
-	controls.add_theme_color_override("font_color", Color(0.84, 0.91, 0.93))
-	guide_panel.add_child(controls)
+	_controls_lbl = Label.new()
+	_controls_lbl.text = _GUIDE_KBM_TEXT
+	_controls_lbl.add_theme_font_size_override("font_size", 12)
+	_controls_lbl.add_theme_color_override("font_color", Color(0.84, 0.91, 0.93))
+	guide_panel.add_child(_controls_lbl)
 
 	var hint_bar := Label.new()
-	hint_bar.text = "[Z] Flare · [O] Otopilot (Kanat Düzle) · [F3] FPS · [F11] Ekran"
+	hint_bar.text = "[Z / L3] Flare · [O / D-Pad ↑] Otopilot · [Start / Esc] Menü · [F3] FPS"
 	hint_bar.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint_bar.add_theme_font_size_override("font_size", 12)
 	hint_bar.add_theme_color_override("font_color", Color(0.58, 0.88, 0.84))
@@ -335,7 +425,30 @@ func _toggle_fullscreen() -> void:
 
 func _refresh_setting_labels() -> void:
 	if _btn_ctrl:
-		_btn_ctrl.text = "Kontrol: Akıllı Fare (Önerilen)" if GameState.control_mode == GameState.ControlMode.MOUSE_AIM else "Kontrol: Klavye Simülasyon"
+		match GameState.control_mode:
+			GameState.ControlMode.MOUSE_AIM:
+				_btn_ctrl.text = "Kontrol: Akıllı Fare (Önerilen)"
+			GameState.ControlMode.KEYBOARD_DIRECT:
+				_btn_ctrl.text = "Kontrol: Klavye Simülasyon"
+			_:
+				_btn_ctrl.text = "Kontrol: Gamepad (Direkt Stick)"
+	if _gp_status_lbl:
+		if GameState.gamepad_connected:
+			_gp_status_lbl.text = "Gamepad: %s (BAĞLI)" % GameState.gamepad_name
+			_gp_status_lbl.add_theme_color_override("font_color", Color(0.32, 0.95, 0.72))
+		else:
+			_gp_status_lbl.text = "Gamepad: Bağlı Değil (Tak-Çalıştır Hazır)"
+			_gp_status_lbl.add_theme_color_override("font_color", Color(0.58, 0.76, 0.82))
+	if _btn_vib:
+		_btn_vib.text = "Titreşim: Açık" if GameState.gamepad_vibration_enabled else "Titreşim: Kapalı"
+	if _btn_gp_sens:
+		_btn_gp_sens.text = "Gamepad Hassasiyet: %%%d" % int(round(GameState.gamepad_sensitivity * 100.0))
+	if _btn_tab_kbm:
+		_style_button(_btn_tab_kbm, not _guide_tab_gp, 12)
+	if _btn_tab_gp:
+		_style_button(_btn_tab_gp, _guide_tab_gp, 12)
+	if _controls_lbl:
+		_controls_lbl.text = _GUIDE_GP_TEXT if _guide_tab_gp else _GUIDE_KBM_TEXT
 	if _btn_screen:
 		_btn_screen.text = "TAM EKRAN (F11)" if _is_fullscreen() else "PENCERELİ (F11)"
 	if _btn_inv:
@@ -362,19 +475,30 @@ func _unhandled_input(event: InputEvent) -> void:
 			_toggle_fullscreen()
 			get_viewport().set_input_as_handled()
 			return
+	if visible and (event.is_action_pressed("ui_cancel") or (event is InputEventJoypadButton and (event as InputEventJoypadButton).pressed and (event as InputEventJoypadButton).button_index == JOY_BUTTON_B)):
+		toggle_pause()
+		get_viewport().set_input_as_handled()
+		return
 	if event.is_action_pressed("toggle_pause"):
-		if GameState.is_photo_mode:
+		if not visible and (GameState.is_photo_mode or GameState.is_map_open):
 			return
 		toggle_pause()
+		get_viewport().set_input_as_handled()
 
 
 func toggle_pause() -> void:
 	GameState.is_paused = not GameState.is_paused
 	get_tree().paused = GameState.is_paused
 	visible = GameState.is_paused
+	if GameState.is_paused:
+		GameState.stop_gamepad_rumble()
 	GameState.sync_mouse_capture()
 	if visible:
+		if GameState.control_mode == GameState.ControlMode.GAMEPAD or GameState.gamepad_connected:
+			_guide_tab_gp = true
 		_refresh_setting_labels()
+		if _btn_resume:
+			_btn_resume.call_deferred("grab_focus")
 		if _grade_lbl:
 			if not GameState.last_landing_grade.is_empty():
 				var sc_v: int = int(GameState.last_landing_grade.get("score", 0))

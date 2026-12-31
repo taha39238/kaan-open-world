@@ -2,19 +2,21 @@ shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_disabled, unshaded;
 
 uniform sampler2D screen_tex : hint_screen_texture, filter_linear;
-uniform float heat_strength = 0.012;
+uniform sampler2D noise_tex : filter_linear_mipmap, repeat_enable;
+uniform float heat_strength = 0.014;
 
 void fragment() {
-	vec2 centered = UV - vec2(0.5);
-	float r = length(centered) * 2.0;
-	float mask = smoothstep(1.0, 0.15, r);
+	float u_edge = abs(UV.x * 2.0 - 1.0);
+	float edge_fade = smoothstep(1.0, 0.16, u_edge) * smoothstep(0.0, 0.18, UV.y) * smoothstep(1.0, 0.22, UV.y);
+	float ndv = abs(dot(normalize(NORMAL), normalize(VIEW)));
+	float view_fade = smoothstep(0.10, 0.55, ndv);
+	float mask = edge_fade * view_fade;
 
-	float t = TIME * 24.0;
-	float wave_x = sin(UV.y * 28.0 - t) * cos(UV.x * 19.0 + t * 0.7);
-	float wave_y = cos(UV.y * 34.0 - t * 1.15) * sin(UV.x * 23.0 - t * 0.5);
-	vec2 offset = vec2(wave_x, wave_y) * heat_strength * mask;
+	vec2 n1 = texture(noise_tex, vec2(UV.x * 1.8, UV.y * 2.2 - TIME * 6.5)).rg - vec2(0.5);
+	vec2 n2 = texture(noise_tex, vec2(UV.x * 3.4 + 0.31, UV.y * 4.0 - TIME * 11.0)).rg - vec2(0.5);
+	vec2 offset = (n1 + n2 * 0.55) * heat_strength * mask;
 
 	vec3 refracted = texture(screen_tex, clamp(SCREEN_UV + offset, vec2(0.002), vec2(0.998))).rgb;
 	ALBEDO = refracted;
-	ALPHA = mask * 0.72;
+	ALPHA = clamp(mask * 0.78, 0.0, 0.85);
 }

@@ -421,7 +421,8 @@ class _VectorHudDraw extends Control:
 
 		if is_3d_glass and (bool(telemetry.get("rwr_threat", false)) or not GameState.active_enemy_missiles.is_empty()):
 			if fmod(Time.get_ticks_msec() * 0.007, 1.0) > 0.25:
-				CockpitHUD._draw_text_shadowed(self, font, Vector2(cx - 185.0, cy - 165.0), "⚠ FÜZE İKAZI [Z]", HORIZONTAL_ALIGNMENT_LEFT, 42, HUD_RED)
+				var flare_key_3d: String = "[L3]" if GameState.control_mode == GameState.ControlMode.GAMEPAD else "[Z]"
+				CockpitHUD._draw_text_shadowed(self, font, Vector2(cx - 185.0, cy - 165.0), "⚠ FÜZE İKAZI %s" % flare_key_3d, HORIZONTAL_ALIGNMENT_LEFT, 42, HUD_RED)
 
 
 class _ScreenHudDraw extends Control:
@@ -445,11 +446,11 @@ class _ScreenHudDraw extends Control:
 		if hud_owner._show_fps and not GameState.is_photo_mode and not GameState.qa_mode:
 			var q_names: Array[String] = ["YÜKSEK", "ORTA", "DÜŞÜK"]
 			var q_str: String = q_names[clampi(GameState.quality_level, 0, 2)]
-			var m_str: String = "FARE" if GameState.control_mode == GameState.ControlMode.MOUSE_AIM else "KLAVYE"
+			var m_str: String = GameState.get_control_mode_short_label()
 			var fps_i: int = int(round(hud_owner._smooth_fps))
 			var fps_col: Color = HUD_GREEN if fps_i >= 50 else (HUD_AMBER if fps_i >= 30 else HUD_RED)
-			draw_rect(Rect2(18.0, 16.0, 178.0, 28.0), Color(0.02, 0.04, 0.06, 0.56))
-			draw_rect(Rect2(18.0, 16.0, 178.0, 28.0), Color(0.45, 0.72, 0.78, 0.28), false, 1.0)
+			draw_rect(Rect2(18.0, 16.0, 194.0, 28.0), Color(0.02, 0.04, 0.06, 0.56))
+			draw_rect(Rect2(18.0, 16.0, 194.0, 28.0), Color(0.45, 0.72, 0.78, 0.28), false, 1.0)
 			CockpitHUD._draw_text_shadowed(self, font, Vector2(26.0, 34.0), "%d FPS · %s · %s" % [fps_i, q_str, m_str], HORIZONTAL_ALIGNMENT_LEFT, 11, fps_col)
 
 		# Optional TACTICAL compact center pitch reference (ONLY when [H] cycles to TACTICAL in external view)
@@ -799,7 +800,8 @@ class _ScreenHudDraw extends Control:
 			var bw: float = 304.0
 			draw_rect(Rect2(cx - bw * 0.5, 64.0, bw, 32.0), Color(0.28, 0.02, 0.02, 0.82))
 			draw_rect(Rect2(cx - bw * 0.5, 64.0, bw, 32.0), rwr_col, false, 1.8)
-			CockpitHUD._draw_text_shadowed(self, font, Vector2(cx - 124.0, 85.0), "⚠ FÜZE İKAZI — FLARE [Z]", HORIZONTAL_ALIGNMENT_LEFT, 15, HUD_RED)
+			var rwr_txt: String = "⚠ FÜZE İKAZI — FLARE [L3]" if GameState.control_mode == GameState.ControlMode.GAMEPAD else "⚠ FÜZE İKAZI — FLARE [Z]"
+			CockpitHUD._draw_text_shadowed(self, font, Vector2(cx - 128.0, 85.0), rwr_txt, HORIZONTAL_ALIGNMENT_LEFT, 15, HUD_RED)
 
 		if eng_dmg > 0.2 or hull_hp < 80.0:
 			var c_y: float = 102.0 if has_rwr else 66.0
@@ -870,8 +872,11 @@ class _ScreenHudDraw extends Control:
 
 		var rx: float = w - 232.0
 		var y_base: float = h - 126.0
+		var is_gp: bool = GameState.control_mode == GameState.ControlMode.GAMEPAD
+		var hint_txt: String = "[RT/LT] Gaz · [A] Top · [B] Füze · [L3] Flare · [Start] Menü" if is_gp else "[H] HUD · [U] Fare · [Z] Flare · [Esc] Menü"
+		var hint_w: float = 416.0 if is_gp else 320.0
 		draw_rect(Rect2(rx - 14.0, y_base - 18.0, 222.0, 94.0), Color(0.02, 0.04, 0.06, 0.48))
-		draw_rect(Rect2(w - 344.0, h - 38.0, 320.0, 22.0), Color(0.02, 0.04, 0.06, 0.48))
+		draw_rect(Rect2(w - hint_w - 24.0, h - 38.0, hint_w, 22.0), Color(0.02, 0.04, 0.06, 0.48))
 		var y_cur: float = y_base
 		for r: Array in rows:
 			if bool(r[2]):
@@ -885,7 +890,7 @@ class _ScreenHudDraw extends Control:
 			draw_string(font, Vector2(rx, y_cur), str(r[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, col)
 			draw_string(font, Vector2(w - 64.0, y_cur), str(r[1]), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, col)
 			y_cur += 22.0
-		draw_string(font, Vector2(w - 334.0, h - 22.0), "[H] HUD · [U] Fare · [Z] Flare · [Esc] Menü", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.86, 0.94, 0.98, 0.90))
+		draw_string(font, Vector2(w - hint_w - 14.0, h - 22.0), hint_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.86, 0.94, 0.98, 0.90))
 
 	func _draw_radio_card(font: Font, w: float, h: float) -> void:
 		var spk: String = hud_owner._sub_speaker
@@ -1000,8 +1005,10 @@ class _ScreenHudDraw extends Control:
 		var r_txt: String = hud_owner._crash_reason if not hud_owner._crash_reason.is_empty() else "Uçuş kritik hasarla sonlandı."
 		var r_x: float = cx - clampf(float(r_txt.length()) * 4.5, 40.0, 320.0)
 		draw_string(font, Vector2(r_x, by + 90.0), r_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color(0.94, 0.96, 0.98))
-		var act_s: String = "[Enter] Yeniden Dene   ·   [R] Tekrarı İzle   ·   [Esc] Senaryo Seç"
-		draw_string(font, Vector2(cx - 246.0, by + 128.0), act_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, HUD_AMBER)
+		var use_gp_hint: bool = GameState.control_mode == GameState.ControlMode.GAMEPAD or GameState.gamepad_connected
+		var act_s: String = "[A / Enter] Yeniden Dene   ·   [R] Tekrarı İzle   ·   [Start / Esc] Senaryo Seç" if use_gp_hint else "[Enter] Yeniden Dene   ·   [R] Tekrarı İzle   ·   [Esc] Senaryo Seç"
+		var act_x: float = cx - (278.0 if use_gp_hint else 246.0)
+		draw_string(font, Vector2(act_x, by + 128.0), act_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, HUD_AMBER)
 
 	func _draw_landmark_pips(font: Font, w: float, h: float) -> void:
 		if camera == null or GameState.world_ref == null:

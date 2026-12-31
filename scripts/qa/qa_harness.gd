@@ -47,15 +47,20 @@ func run_full_qa(world: WorldController) -> void:
 	# 4. Shot 04: Close Afterburner shock diamonds + 16-petal F110 nozzles + Bozdogan wing pylons
 	kaan.reset_to_pose(cr + Vector3(-2600.0, 1150.0, 2400.0), -25.0, 290.0, false, true)
 	cam.set_mode(AircraftCamera.Mode.ORBIT)
-	cam._orbit_yaw = 0.24
-	cam._orbit_pitch = 0.16
-	cam._orbit_dist = 15.2
+	cam._orbit_yaw = 0.42
+	cam._orbit_pitch = 0.14
+	cam._orbit_dist = 18.8
 	kaan.bot_throttle = 1.20
 	kaan.engine_rpm = 1.20
 	kaan.bot_pitch = 0.03
 	kaan.bot_roll = -0.08
 	await _step_frames(42)
 	await _save_shot("04_afterburner_closeup.png")
+
+	# 4b. Shot 17: Dead-astern TAIL_CLOSE daylight afterburner view
+	cam.set_mode(AircraftCamera.Mode.TAIL_CLOSE)
+	await _step_frames(18)
+	await _save_shot("17_afterburner_tail_close.png")
 
 	# 5. Shot 05: Dead-aligned TCG Anadolu carrier approach (using global_transform approach pose + ILS!)
 	world.apply_scenario(GameState.Scenario.CARRIER_APPROACH)
@@ -326,6 +331,80 @@ func run_full_qa(world: WorldController) -> void:
 	])
 	if not bank_kb_ok:
 		failures.append("Bank-hold KEYBOARD_DIRECT failed (held=%.1f)" % roll_held_kb)
+
+	# === GAMEPAD BINDINGS, DEADZONE, BANK-HOLD, MIL DETENT & FREE-LOOK QA ===
+	var expected_joy_actions: Array[String] = [
+		"yaw_left", "yaw_right", "fire_cannon", "retry_checkpoint",
+		"fire_missile", "weapon_switch", "target_lock", "deploy_flare",
+		"cycle_camera", "toggle_autopilot", "toggle_gear", "toggle_flaps",
+		"air_brake", "toggle_map", "toggle_pause"
+	]
+	var gp_bindings_ok: bool = true
+	for act: String in expected_joy_actions:
+		var has_jb: bool = false
+		if InputMap.has_action(act):
+			for ev: InputEvent in InputMap.action_get_events(act):
+				if ev is InputEventJoypadButton:
+					has_jb = true
+					break
+		if not has_jb:
+			gp_bindings_ok = false
+
+	world.apply_scenario(GameState.Scenario.FREE_FLIGHT_AIR)
+	cam.set_mode(AircraftCamera.Mode.CHASE)
+	GameState.virtual_gamepad_enabled = true
+	GameState.set_control_mode(GameState.ControlMode.GAMEPAD)
+	kaan.bot_override = false
+
+	# Test 1: Circular deadzone rejects tiny drift
+	GameState.virtual_gamepad_state = {"lx": 0.09, "ly": 0.09, "rx": 0.0, "ry": 0.0, "lt": 0.02, "rt": 0.02}
+	var gp_dz_axes: Dictionary = GameState.get_gamepad_flight_axes()
+	var gp_deadzone_ok: bool = not bool(gp_dz_axes.get("active", true))
+
+	# Test 2: Analog stick roll + zero-auto-level bank-hold
+	GameState.virtual_gamepad_state = {"lx": 0.85, "ly": 0.0, "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 0.0}
+	await _step_frames(45)
+	var gp_roll_banked: float = absf(float(kaan.get_flight_telemetry()["roll_deg"]))
+	GameState.virtual_gamepad_state = {"lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 0.0}
+	await _step_frames(90)
+	var gp_roll_held: float = absf(float(kaan.get_flight_telemetry()["roll_deg"]))
+	var gp_bank_hold_ok: bool = gp_roll_banked >= 24.0 and gp_roll_held >= 20.0
+
+	# Test 3: Analog RT MIL detent & full AB punch
+	kaan.throttle_cmd = 0.70
+	GameState.virtual_gamepad_state = {"lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 0.55}
+	await _step_frames(60)
+	var thr_mil: float = kaan.throttle_cmd
+	GameState.virtual_gamepad_state = {"lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 1.0}
+	await _step_frames(45)
+	var thr_ab: float = kaan.throttle_cmd
+
+	# Test 4: Analog LT throttle down
+	GameState.virtual_gamepad_state = {"lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0, "lt": 1.0, "rt": 0.0}
+	await _step_frames(45)
+	var thr_down: float = kaan.throttle_cmd
+	var gp_throttle_detent_ok: bool = thr_mil <= 0.99 and thr_mil >= 0.95 and thr_ab >= 1.15 and thr_down < 0.75
+
+	# Test 5: Right stick camera free-look
+	cam.set_mode(AircraftCamera.Mode.CHASE)
+	GameState.virtual_gamepad_state = {"lx": 0.0, "ly": 0.0, "rx": 0.85, "ry": 0.0, "lt": 0.0, "rt": 0.0}
+	await _step_frames(25)
+	var gp_free_yaw_val: float = cam._free_yaw
+	var gp_look_ok: bool = absf(gp_free_yaw_val) > 0.25
+
+	GameState.virtual_gamepad_state = {}
+	GameState.virtual_gamepad_enabled = false
+	GameState.set_control_mode(GameState.ControlMode.MOUSE_AIM)
+	cam.snap_immediately()
+
+	print("Gamepad QA -> BindingsOK=%s | DeadzoneOK=%s | BankHoldOK=%s (%.1f->%.1f) | ThrottleDetentOK=%s (mil=%.3f ab=%.2f down=%.2f) | LookOK=%s (yaw=%.2f)" % [
+		str(gp_bindings_ok), str(gp_deadzone_ok), str(gp_bank_hold_ok), gp_roll_banked, gp_roll_held,
+		str(gp_throttle_detent_ok), thr_mil, thr_ab, thr_down, str(gp_look_ok), gp_free_yaw_val
+	])
+	if not (gp_bindings_ok and gp_deadzone_ok and gp_bank_hold_ok and gp_throttle_detent_ok and gp_look_ok):
+		failures.append("Gamepad QA suite failed (bind=%s dz=%s bank=%s thr=%s look=%s)" % [
+			str(gp_bindings_ok), str(gp_deadzone_ok), str(gp_bank_hold_ok), str(gp_throttle_detent_ok), str(gp_look_ok)
+		])
 
 	# === HIGH-G TURN VERIFICATION (G-LOC COMPLETELY REMOVED) ===
 	kaan.bot_override = true

@@ -31,7 +31,8 @@ class _MapCanvas extends Control:
 			draw_line(Vector2(gx, origin.y), Vector2(gx, origin.y + map_size), Color(0.32, 0.82, 0.72, 0.14), 1.0)
 			draw_line(Vector2(origin.x, gy), Vector2(origin.x + map_size, gy), Color(0.32, 0.82, 0.72, 0.14), 1.0)
 
-		draw_string(font, origin + Vector2(6.0, -12.0), "TAKTİK HARİTA — ANTALYA / KEMER (32 × 32 KM)   ·   [M] KAPAT", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(0.34, 0.96, 0.66))
+		var map_hint: String = "TAKTİK HARİTA — ANTALYA / KEMER (32 × 32 KM)   ·   [M / B] KAPAT" if (GameState.gamepad_connected or GameState.control_mode == GameState.ControlMode.GAMEPAD) else "TAKTİK HARİTA — ANTALYA / KEMER (32 × 32 KM)   ·   [M] KAPAT"
+		draw_string(font, origin + Vector2(6.0, -12.0), map_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(0.34, 0.96, 0.66))
 
 		var ws: float = TurkeyTerrain.WORLD_SIZE
 		var to_map := func(wp: Vector3) -> Vector2:
@@ -248,11 +249,17 @@ func _load_sat() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if GameState.is_paused or GameState.is_photo_mode:
 		return
-	if event.is_action_pressed("toggle_map"):
-		GameState.is_map_open = not GameState.is_map_open
-		visible = GameState.is_map_open
+	if visible and (event.is_action_pressed("toggle_map") or event.is_action_pressed("ui_cancel") or event.is_action_pressed("toggle_pause") or (event is InputEventJoypadButton and (event as InputEventJoypadButton).pressed and (event as InputEventJoypadButton).button_index == JOY_BUTTON_B)):
+		GameState.is_map_open = false
+		visible = false
 		GameState.sync_mouse_capture()
-		if visible and _draw_ctrl:
+		get_viewport().set_input_as_handled()
+		return
+	if event.is_action_pressed("toggle_map"):
+		GameState.is_map_open = true
+		visible = true
+		GameState.sync_mouse_capture()
+		if _draw_ctrl:
 			_draw_ctrl.queue_redraw()
 
 

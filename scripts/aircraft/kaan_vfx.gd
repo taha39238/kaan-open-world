@@ -9,10 +9,25 @@ var _ab_mat_inner_l: ShaderMaterial = null
 var _ab_mat_inner_r: ShaderMaterial = null
 var _ab_mat_outer_l: ShaderMaterial = null
 var _ab_mat_outer_r: ShaderMaterial = null
+var _ab_mat_fins_l: ShaderMaterial = null
+var _ab_mat_fins_r: ShaderMaterial = null
+var _ab_mat_diamonds_l: ShaderMaterial = null
+var _ab_mat_diamonds_r: ShaderMaterial = null
+var _ab_mat_halo_l: ShaderMaterial = null
+var _ab_mat_halo_r: ShaderMaterial = null
 var _ab_core_l: MeshInstance3D = null
 var _ab_core_r: MeshInstance3D = null
 var _ab_outer_l: MeshInstance3D = null
 var _ab_outer_r: MeshInstance3D = null
+var _ab_fins_l: MeshInstance3D = null
+var _ab_fins_r: MeshInstance3D = null
+var _ab_diamonds_l: MeshInstance3D = null
+var _ab_diamonds_r: MeshInstance3D = null
+var _ab_halo_l: MeshInstance3D = null
+var _ab_halo_r: MeshInstance3D = null
+var _ab_noise_tex: Texture2D = null
+var _prev_ab_active: bool = false
+var _ab_ignite_flash: float = 0.0
 var _nozzle_glow_l: MeshInstance3D = null
 var _nozzle_glow_r: MeshInstance3D = null
 var _nozzle_glow_mat_l: StandardMaterial3D = null
@@ -103,6 +118,8 @@ func clear_trails() -> void:
 	if _trail_imm:
 		_trail_imm.clear_surfaces()
 	_lex_strength = 0.0
+	_ab_ignite_flash = 0.0
+	_prev_ab_active = false
 	if _lex_vapor_l:
 		_lex_vapor_l.visible = false
 	if _lex_vapor_r:
@@ -152,12 +169,38 @@ func _setup_nozzle_glow() -> void:
 				_nozzle_glow_mat_r = m
 
 
+func _get_ab_noise_tex() -> Texture2D:
+	if _ab_noise_tex:
+		return _ab_noise_tex
+	var res_path := "res://assets/textures/noise_1k.png"
+	if ResourceLoader.exists(res_path):
+		var res: Variant = ResourceLoader.load(res_path)
+		if res is Texture2D:
+			_ab_noise_tex = res as Texture2D
+			return _ab_noise_tex
+	var abs_path: String = ProjectSettings.globalize_path(res_path)
+	var fa := FileAccess.open(abs_path, FileAccess.READ)
+	if fa and fa.get_length() > 64:
+		fa.close()
+		var img := Image.load_from_file(abs_path)
+		if img and not img.is_empty():
+			if not img.has_mipmaps():
+				img.generate_mipmaps()
+			_ab_noise_tex = ImageTexture.create_from_image(img)
+			return _ab_noise_tex
+	return _get_puff_tex()
+
+
 func _setup_afterburners() -> void:
 	var sh := load("res://shaders/afterburner.gdshader") as Shader
 	var hsh := load("res://shaders/heat_haze.gdshader") as Shader
+	var halo_sh := load("res://shaders/afterburner_halo.gdshader") as Shader
+	var ab_noise: Texture2D = _get_ab_noise_tex()
+
 	_haze_mat = ShaderMaterial.new()
 	_haze_mat.shader = hsh
-	_haze_mat.set_shader_parameter("heat_strength", 0.009)
+	_haze_mat.set_shader_parameter("heat_strength", 0.014)
+	_haze_mat.set_shader_parameter("noise_tex", ab_noise)
 
 	var default_pos: Array[Vector3] = [Vector3(-0.76, 0.04, 9.26), Vector3(0.76, 0.04, 9.26)]
 	var anchors: Array[Node3D] = [
@@ -165,76 +208,138 @@ func _setup_afterburners() -> void:
 		aircraft.ab_anchor_r if aircraft else null,
 	]
 
+	var mesh_in: ArrayMesh = _build_plume_mesh(0.39, 0.04, 6.8, 28, 22, true)
+	var mesh_out: ArrayMesh = _build_plume_mesh(0.47, 0.11, 8.4, 28, 22, true)
+	var mesh_fins: ArrayMesh = _build_axial_fins_mesh(0.42, 0.06, 7.4, 3, 18)
+	var mesh_diamonds: ArrayMesh = _build_shock_diamonds_mesh()
+	var mesh_haze: ArrayMesh = _build_heat_haze_mesh(2.4, 8.4)
+	var mesh_halo := QuadMesh.new()
+	mesh_halo.size = Vector2(2.15, 2.15)
+
 	for side_idx in range(2):
 		var anchor_pos: Vector3 = default_pos[side_idx]
 		if anchors[side_idx] and is_instance_valid(anchors[side_idx]) and aircraft:
 			anchor_pos = aircraft.to_local(anchors[side_idx].global_position)
+		var seed_v: float = float(side_idx) * 3.17
 
 		var mat_in := ShaderMaterial.new()
 		mat_in.shader = sh
-		mat_in.set_shader_parameter("flicker_seed", float(side_idx) * 3.17)
+		mat_in.set_shader_parameter("noise_tex", ab_noise)
+		mat_in.set_shader_parameter("flicker_seed", seed_v)
 		mat_in.set_shader_parameter("layer_mode", 0.0)
-		var mesh_in: ArrayMesh = _build_plume_mesh(0.39, 0.04, 5.8, 20, 12)
 		var mi_in := MeshInstance3D.new()
 		mi_in.mesh = mesh_in
 		mi_in.material_override = mat_in
 		mi_in.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi_in.extra_cull_margin = 4.0
 		mi_in.position = anchor_pos
 		add_child(mi_in)
 
 		var mat_out := ShaderMaterial.new()
 		mat_out.shader = sh
-		mat_out.set_shader_parameter("flicker_seed", float(side_idx) * 3.17 + 1.41)
+		mat_out.set_shader_parameter("noise_tex", ab_noise)
+		mat_out.set_shader_parameter("flicker_seed", seed_v + 1.41)
 		mat_out.set_shader_parameter("layer_mode", 1.0)
-		var mesh_out: ArrayMesh = _build_plume_mesh(0.47, 0.14, 6.8, 20, 12)
 		var mi_out := MeshInstance3D.new()
 		mi_out.mesh = mesh_out
 		mi_out.material_override = mat_out
 		mi_out.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi_out.extra_cull_margin = 4.0
 		mi_out.position = anchor_pos
 		add_child(mi_out)
 
-		var hq := QuadMesh.new()
-		hq.size = Vector2(2.6, 5.8)
+		var mat_fins := ShaderMaterial.new()
+		mat_fins.shader = sh
+		mat_fins.set_shader_parameter("noise_tex", ab_noise)
+		mat_fins.set_shader_parameter("flicker_seed", seed_v + 2.13)
+		mat_fins.set_shader_parameter("layer_mode", 2.0)
+		var mi_fins := MeshInstance3D.new()
+		mi_fins.mesh = mesh_fins
+		mi_fins.material_override = mat_fins
+		mi_fins.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi_fins.extra_cull_margin = 4.0
+		mi_fins.position = anchor_pos
+		add_child(mi_fins)
+
+		var mat_dia := ShaderMaterial.new()
+		mat_dia.shader = sh
+		mat_dia.set_shader_parameter("noise_tex", ab_noise)
+		mat_dia.set_shader_parameter("flicker_seed", seed_v + 0.77)
+		mat_dia.set_shader_parameter("layer_mode", 3.0)
+		var mi_dia := MeshInstance3D.new()
+		mi_dia.mesh = mesh_diamonds
+		mi_dia.material_override = mat_dia
+		mi_dia.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi_dia.extra_cull_margin = 4.0
+		mi_dia.position = anchor_pos
+		add_child(mi_dia)
+
+		var mat_halo := ShaderMaterial.new()
+		mat_halo.shader = halo_sh
+		mat_halo.set_shader_parameter("flicker_seed", seed_v + 0.55)
+		var mi_halo := MeshInstance3D.new()
+		mi_halo.mesh = mesh_halo
+		mi_halo.material_override = mat_halo
+		mi_halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi_halo.extra_cull_margin = 4.0
+		mi_halo.position = anchor_pos + Vector3(0.0, 0.0, 0.72)
+		add_child(mi_halo)
+
 		var hmi := MeshInstance3D.new()
-		hmi.mesh = hq
+		hmi.mesh = mesh_haze
 		hmi.material_override = _haze_mat
 		hmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		hmi.position = anchor_pos + Vector3(0.0, 0.0, 3.8)
-		hmi.rotation_degrees.x = -90.0
+		hmi.extra_cull_margin = 4.0
+		hmi.position = anchor_pos
 		add_child(hmi)
 
 		if side_idx == 0:
 			_ab_mat_inner_l = mat_in
 			_ab_mat_outer_l = mat_out
+			_ab_mat_fins_l = mat_fins
+			_ab_mat_diamonds_l = mat_dia
+			_ab_mat_halo_l = mat_halo
 			_ab_core_l = mi_in
 			_ab_outer_l = mi_out
+			_ab_fins_l = mi_fins
+			_ab_diamonds_l = mi_dia
+			_ab_halo_l = mi_halo
 			_haze_l = hmi
 		else:
 			_ab_mat_inner_r = mat_in
 			_ab_mat_outer_r = mat_out
+			_ab_mat_fins_r = mat_fins
+			_ab_mat_diamonds_r = mat_dia
+			_ab_mat_halo_r = mat_halo
 			_ab_core_r = mi_in
 			_ab_outer_r = mi_out
+			_ab_fins_r = mi_fins
+			_ab_diamonds_r = mi_dia
+			_ab_halo_r = mi_halo
 			_haze_r = hmi
 
-	# Compact aft exhaust light (12.5m range, <=7.0 energy) so nozzles glow warmly without bleaching wings/tails orange
+	# Compact aft exhaust light (14m range, <=6.8 energy) so nozzles & runway glow warmly without bleaching wings orange
 	_ab_light = OmniLight3D.new()
 	_ab_light.name = "AfterburnerLight"
-	_ab_light.position = Vector3(0.0, 0.05, 11.8)
-	_ab_light.light_color = Color(1.0, 0.62, 0.25)
-	_ab_light.omni_range = 12.5
-	_ab_light.omni_attenuation = 1.6
+	_ab_light.position = Vector3(0.0, 0.05, 12.6)
+	_ab_light.light_color = Color(1.0, 0.64, 0.26)
+	_ab_light.omni_range = 14.0
+	_ab_light.omni_attenuation = 1.75
 	_ab_light.light_energy = 0.0
 	add_child(_ab_light)
 
 
-func _build_plume_mesh(r_front: float, r_back: float, length: float, segs: int, rings: int) -> ArrayMesh:
+func _build_plume_mesh(r_front: float, r_back: float, length: float, segs: int, rings: int, bell_ripple: bool = true) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for ri in range(rings + 1):
 		var v: float = float(ri) / float(rings)
 		var z: float = v * length
-		var rad: float = lerpf(r_front, r_back, v)
+		var rad: float = lerpf(r_front, r_back, pow(v, 0.82))
+		if bell_ripple:
+			var init_flare: float = 1.0 + 0.035 * sin(clampf(v / 0.12, 0.0, 1.0) * PI)
+			var mach_swell: float = 1.0 + 0.055 * sin(v * TAU * 4.5) * smoothstep(0.04, 0.18, v) * (1.0 - v)
+			rad *= init_flare * mach_swell
 		for si in range(segs + 1):
 			var u: float = float(si) / float(segs)
 			var ang: float = u * TAU
@@ -254,6 +359,145 @@ func _build_plume_mesh(r_front: float, r_back: float, length: float, segs: int, 
 			st.add_index(i2)
 			st.add_index(i3)
 	st.generate_normals()
+	return st.commit()
+
+
+func _build_axial_fins_mesh(r_front: float, r_back: float, length: float, plane_count: int = 3, rings: int = 18) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for pi_idx in range(plane_count):
+		var ang: float = float(pi_idx) * PI / float(plane_count)
+		var ca: float = cos(ang)
+		var sa: float = sin(ang)
+		var nrm := Vector3(-sa, ca, 0.0)
+		var base_idx: int = pi_idx * (rings + 1) * 2
+		for ri in range(rings + 1):
+			var v: float = float(ri) / float(rings)
+			var z: float = v * length
+			var rad: float = lerpf(r_front, r_back, pow(v, 0.85))
+			st.set_normal(nrm)
+			st.set_uv(Vector2(0.0, v))
+			st.add_vertex(Vector3(-ca * rad, -sa * rad, z))
+			st.set_normal(nrm)
+			st.set_uv(Vector2(1.0, v))
+			st.add_vertex(Vector3(ca * rad, sa * rad, z))
+		for ri in range(rings):
+			var i0: int = base_idx + ri * 2
+			var i1: int = i0 + 1
+			var i2: int = i0 + 2
+			var i3: int = i0 + 3
+			st.add_index(i0)
+			st.add_index(i1)
+			st.add_index(i2)
+			st.add_index(i1)
+			st.add_index(i3)
+			st.add_index(i2)
+	return st.commit()
+
+
+func _build_shock_diamonds_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segs: int = 16
+	var stride: int = segs + 1
+	var v_base: int = 0
+
+	# Throat Combustion Dome (facing +Z for unmistakable dead-astern Chase Cam brilliance)
+	var dome_rings: int = 4
+	for ri in range(dome_rings + 1):
+		var t: float = float(ri) / float(dome_rings)
+		var z: float = lerpf(0.06, 0.56, sin(t * PI * 0.5))
+		var rad: float = maxf(0.02, 0.34 * cos(t * PI * 0.5))
+		var u_val: float = lerpf(0.82, 1.0, t)
+		var v_val: float = clampf(z / 6.2, 0.02, 0.07)
+		for si in range(segs + 1):
+			var ang: float = (float(si) / float(segs)) * TAU
+			st.set_uv(Vector2(u_val, v_val))
+			st.add_vertex(Vector3(cos(ang) * rad, sin(ang) * rad, z))
+	for ri in range(dome_rings):
+		for si in range(segs):
+			var i0: int = v_base + ri * stride + si
+			var i1: int = i0 + 1
+			var i2: int = i0 + stride
+			var i3: int = i2 + 1
+			st.add_index(i0)
+			st.add_index(i2)
+			st.add_index(i1)
+			st.add_index(i1)
+			st.add_index(i2)
+			st.add_index(i3)
+	v_base += (dome_rings + 1) * stride
+
+	# 6 Sculpted 3D Biconic Mach Shock Diamonds
+	var specs: Array[Array] = [
+		[0.72, 0.24, 0.36],
+		[1.60, 0.21, 0.39],
+		[2.52, 0.18, 0.41],
+		[3.50, 0.15, 0.40],
+		[4.50, 0.12, 0.37],
+		[5.46, 0.08, 0.33],
+	]
+	for spec: Array in specs:
+		var zc: float = float(spec[0])
+		var rad: float = float(spec[1])
+		var hlen: float = float(spec[2])
+		var v_y: float = clampf(zc / 6.2, 0.09, 1.0)
+		var ring_defs: Array[Array] = [
+			[zc - hlen, 0.015, 0.0],
+			[zc, rad, 1.0],
+			[zc + hlen, 0.015, 0.0],
+		]
+		for rd: Array in ring_defs:
+			var rz: float = float(rd[0])
+			var rr: float = float(rd[1])
+			var ux: float = float(rd[2])
+			for si in range(segs + 1):
+				var ang: float = (float(si) / float(segs)) * TAU
+				st.set_uv(Vector2(ux, v_y))
+				st.add_vertex(Vector3(cos(ang) * rr, sin(ang) * rr, rz))
+		for ri in range(2):
+			for si in range(segs):
+				var i0: int = v_base + ri * stride + si
+				var i1: int = i0 + 1
+				var i2: int = i0 + stride
+				var i3: int = i2 + 1
+				st.add_index(i0)
+				st.add_index(i2)
+				st.add_index(i1)
+				st.add_index(i1)
+				st.add_index(i2)
+				st.add_index(i3)
+		v_base += 3 * stride
+
+	st.generate_normals()
+	return st.commit()
+
+
+func _build_heat_haze_mesh(width: float, length: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var hw: float = width * 0.5
+	var z0: float = 0.6
+	var z1: float = 0.6 + length
+	var planes: Array[Array] = [
+		[Vector3(-hw, 0.0, z0), Vector3(hw, 0.0, z0), Vector3(hw, 0.0, z1), Vector3(-hw, 0.0, z1), Vector3.UP],
+		[Vector3(0.0, -hw, z0), Vector3(0.0, hw, z0), Vector3(0.0, hw, z1), Vector3(0.0, -hw, z1), Vector3.RIGHT],
+	]
+	for pi_idx in range(planes.size()):
+		var p: Array = planes[pi_idx]
+		var nrm: Vector3 = p[4] as Vector3
+		var b: int = pi_idx * 4
+		var uvs: Array[Vector2] = [Vector2(0.0, 0.0), Vector2(1.0, 0.0), Vector2(1.0, 1.0), Vector2(0.0, 1.0)]
+		for vi in range(4):
+			st.set_normal(nrm)
+			st.set_uv(uvs[vi])
+			st.add_vertex(p[vi] as Vector3)
+		st.add_index(b)
+		st.add_index(b + 1)
+		st.add_index(b + 2)
+		st.add_index(b)
+		st.add_index(b + 2)
+		st.add_index(b + 3)
 	return st.commit()
 
 
@@ -450,42 +694,81 @@ func _process(delta: float) -> void:
 	var ab_t: float = clampf((rpm - 0.99) / 0.21, 0.0, 1.0) if aircraft.engine_on else 0.0
 	var mil_t: float = clampf(rpm / 0.99, 0.0, 1.0) if aircraft.engine_on else 0.0
 
+	var ab_now: bool = aircraft.engine_on and ab_t > 0.08
+	if ab_now and not _prev_ab_active:
+		_ab_ignite_flash = 1.0
+		if aircraft.camera_ref:
+			aircraft.camera_ref.add_trauma(0.10)
+		GameState.rumble_pulse(0.55, 0.35, 0.22)
+	_prev_ab_active = ab_now
+	_ab_ignite_flash = move_toward(_ab_ignite_flash, 0.0, delta * 3.6)
+
+	var daylight_t: float = 1.0
+	if GameState.world_ref and GameState.world_ref.atmosphere and GameState.world_ref.atmosphere.sun_light:
+		daylight_t = clampf(GameState.world_ref.atmosphere.sun_light.light_energy / 2.2, 0.0, 1.0)
+
 	var show_plume: bool = aircraft.engine_on and rpm > 0.35
 	_ab_core_l.visible = show_plume
 	_ab_core_r.visible = show_plume
-	_ab_outer_l.visible = show_plume and ab_t > 0.05
-	_ab_outer_r.visible = show_plume and ab_t > 0.05
+	_ab_fins_l.visible = show_plume
+	_ab_fins_r.visible = show_plume
+	_ab_diamonds_l.visible = show_plume and ab_t > 0.02
+	_ab_diamonds_r.visible = show_plume and ab_t > 0.02
+	_ab_halo_l.visible = show_plume and ab_t > 0.04
+	_ab_halo_r.visible = show_plume and ab_t > 0.04
+	_ab_outer_l.visible = show_plume and ab_t > 0.03
+	_ab_outer_r.visible = show_plume and ab_t > 0.03
 
-	var core_len: float = lerpf(0.22, 1.05, ab_t)
-	var outer_len: float = lerpf(0.32, 1.18, ab_t)
-	_ab_core_l.scale = Vector3(1.0, 1.0, core_len)
-	_ab_core_r.scale = Vector3(1.0, 1.0, core_len)
-	_ab_outer_l.scale = Vector3(1.0, 1.0, outer_len)
-	_ab_outer_r.scale = Vector3(1.0, 1.0, outer_len)
+	var flash_s: float = 1.0 + _ab_ignite_flash * 0.16
+	var core_len: float = lerpf(0.22, 1.15, pow(ab_t, 0.85)) * flash_s
+	var outer_len: float = lerpf(0.28, 1.18, pow(ab_t, 0.82)) * flash_s
+	var radial_s: float = lerpf(0.84, 1.06, ab_t) * (1.0 + _ab_ignite_flash * 0.06)
+	var core_scale := Vector3(radial_s, radial_s, core_len)
+	var outer_scale := Vector3(radial_s * 1.04, radial_s * 1.04, outer_len)
+	_ab_core_l.scale = core_scale
+	_ab_core_r.scale = core_scale
+	_ab_fins_l.scale = core_scale
+	_ab_fins_r.scale = core_scale
+	_ab_diamonds_l.scale = core_scale
+	_ab_diamonds_r.scale = core_scale
+	_ab_outer_l.scale = outer_scale
+	_ab_outer_r.scale = outer_scale
+	var halo_scale := Vector3.ONE * (lerpf(0.45, 1.22, ab_t) * (1.0 + _ab_ignite_flash * 0.22))
+	_ab_halo_l.scale = halo_scale
+	_ab_halo_r.scale = halo_scale
 
-	var ab_mats: Array[ShaderMaterial] = [_ab_mat_inner_l, _ab_mat_inner_r, _ab_mat_outer_l, _ab_mat_outer_r]
+	var ab_mats: Array[ShaderMaterial] = [
+		_ab_mat_inner_l, _ab_mat_inner_r,
+		_ab_mat_outer_l, _ab_mat_outer_r,
+		_ab_mat_fins_l, _ab_mat_fins_r,
+		_ab_mat_diamonds_l, _ab_mat_diamonds_r,
+		_ab_mat_halo_l, _ab_mat_halo_r,
+	]
 	for m in ab_mats:
 		if m:
 			m.set_shader_parameter("ab_intensity", ab_t)
 			m.set_shader_parameter("mil_intensity", mil_t)
+			m.set_shader_parameter("ignite_flash", _ab_ignite_flash)
+			m.set_shader_parameter("daylight_factor", daylight_t)
 
-	var liner_col: Color = Color(0.85, 0.22, 0.04).lerp(Color(1.0, 0.65, 0.24), ab_t)
-	var liner_en: float = (mil_t * 0.9 + ab_t * 3.8) if aircraft.engine_on else 0.0
+	var liner_flick: float = 0.92 + 0.08 * sin(float(Time.get_ticks_msec()) * 0.055)
+	var liner_col: Color = Color(0.88, 0.24, 0.04).lerp(Color(1.0, 0.78, 0.42), ab_t)
+	var liner_en: float = ((mil_t * 1.25 + ab_t * 6.4 + _ab_ignite_flash * 2.5) * liner_flick) if aircraft.engine_on else 0.0
 	var nozzle_mats: Array[StandardMaterial3D] = [_nozzle_glow_mat_l, _nozzle_glow_mat_r]
 	for nm in nozzle_mats:
 		if nm:
 			nm.emission = liner_col
 			nm.emission_energy_multiplier = liner_en
 
-	# Capped at <= 6.0 so wings and vertical tails remain metallic slate grey; heat haze gated < 45m
-	_ab_light.light_energy = clampf(ab_t * 5.2 + mil_t * 0.6, 0.0, 6.0)
+	# Capped at <= 6.8 so wings and vertical tails remain metallic slate grey; heat haze gated < 75m
+	_ab_light.light_energy = clampf((ab_t * 6.0 + mil_t * 0.65 + _ab_ignite_flash * 1.2) * liner_flick, 0.0, 6.8)
 	var cam: Camera3D = get_viewport().get_camera_3d()
 	var cam_dist: float = cam.global_position.distance_to(aircraft.global_position) if cam else 9999.0
-	var show_haze: bool = show_plume and ab_t > 0.08 and cam_dist < 45.0
+	var show_haze: bool = aircraft.engine_on and rpm > 0.45 and cam_dist < 75.0
 	_haze_l.visible = show_haze
 	_haze_r.visible = show_haze
 	if show_haze and _haze_mat:
-		_haze_mat.set_shader_parameter("heat_strength", 0.004 + ab_t * 0.010)
+		_haze_mat.set_shader_parameter("heat_strength", 0.005 + mil_t * 0.005 + ab_t * 0.015)
 
 	var mach: float = aircraft.mach
 	var cone_a: float = clampf(1.0 - absf(mach - 0.995) / 0.045, 0.0, 1.0) * 0.28

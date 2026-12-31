@@ -304,8 +304,12 @@ func reset_to_pose(pos: Vector3, yaw_deg: float, speed_mps: float, gear: bool, e
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if GameState.is_paused or GameState.is_photo_mode or GameState.is_replay_mode or _crashed:
+	if GameState.is_paused or GameState.is_photo_mode or GameState.is_replay_mode or _crashed or GameState.is_map_open:
 		return
+
+	if event is InputEventJoypadButton and (event as InputEventJoypadButton).pressed and not GameState.qa_mode:
+		if GameState.control_mode != GameState.ControlMode.GAMEPAD:
+			GameState.set_control_mode(GameState.ControlMode.GAMEPAD)
 
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -372,7 +376,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("toggle_mouse_flight"):
 		var m := GameState.cycle_control_mode()
 		aim_dir = (-global_transform.basis.z).normalized()
-		GameState.notify("KONTROL MODU", "AKILLI FARE (NİŞAN)" if m == GameState.ControlMode.MOUSE_AIM else "KLAVYE SİMÜLASYON")
+		var mode_names := ["AKILLI FARE (NİŞAN)", "KLAVYE SİMÜLASYON", "GAMEPAD (DİREKT STİCK)"]
+		GameState.notify("KONTROL MODU", mode_names[clampi(m, 0, 2)])
 	elif event.is_action_pressed("weapon_switch"):
 		selected_weapon = (selected_weapon + 1) % 3
 		var wname: String = get_selected_weapon_name()
@@ -402,16 +407,28 @@ func _process(delta: float) -> void:
 
 	# Continuous throttle & wheel brake
 	if not bot_override and not _crashed:
+		var gp: Dictionary = GameState.get_gamepad_flight_axes()
+		if bool(gp.get("active", false)) and not GameState.qa_mode and GameState.control_mode != GameState.ControlMode.GAMEPAD:
+			GameState.set_control_mode(GameState.ControlMode.GAMEPAD)
 		if Input.is_action_pressed("throttle_up"):
 			throttle_cmd = clampf(throttle_cmd + delta * 0.65, 0.0, 1.20)
 		if Input.is_action_pressed("throttle_down"):
 			throttle_cmd = clampf(throttle_cmd - delta * 0.65, 0.0, 1.20)
-		wheel_brake_on = Input.is_action_pressed("wheel_brake")
+		var gp_rt: float = float(gp.get("rt", 0.0))
+		var gp_lt: float = float(gp.get("lt", 0.0))
+		if gp_rt > 0.001:
+			var next_thr: float = throttle_cmd + delta * 0.85 * gp_rt
+			if throttle_cmd <= 0.99 and next_thr > 0.985 and gp_rt < 0.85:
+				next_thr = 0.985
+			throttle_cmd = clampf(next_thr, 0.0, 1.20)
+		if gp_lt > 0.001:
+			throttle_cmd = clampf(throttle_cmd - delta * 0.85 * gp_lt, 0.0, 1.20)
+		wheel_brake_on = Input.is_action_pressed("wheel_brake") or (on_ground and gp_lt > 0.55)
 
 	# Continuous cannon trigger (weapon index 2 = 20MM DÖNER TOP)
 	var firing_cannon_now: bool = false
-	if not _crashed:
-		if Input.is_action_pressed("fire_cannon") or (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not GameState.is_map_open and (GameState.control_mode == GameState.ControlMode.MOUSE_AIM or not GameState.qa_mode)):
+	if not _crashed and not GameState.is_map_open:
+		if Input.is_action_pressed("fire_cannon") or (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and (GameState.control_mode == GameState.ControlMode.MOUSE_AIM or not GameState.qa_mode)):
 			if selected_weapon == 2 or Input.is_action_pressed("fire_cannon"):
 				firing_cannon_now = true
 				_try_fire_cannon()
@@ -457,6 +474,23 @@ func _process(delta: float) -> void:
 	if GameState.world_ref and GameState.world_ref.water_spray and GameState.world_ref.terrain:
 		var th: float = GameState.world_ref.terrain.get_height_at(global_position.x, global_position.z)
 		GameState.world_ref.water_spray.update_spray(delta, global_position, -global_transform.basis.z, tas_mps, th)
+
+	if _crashed:
+		GameState.set_continuous_rumble(0.0, 0.0)
+	else:
+		var ab_t_r: float = clampf((engine_rpm - 0.99) / 0.21, 0.0, 1.0) if engine_on else 0.0
+		var strong_r: float = ab_t_r * 0.30
+		var weak_r: float = ab_t_r * 0.14
+		if mach > 0.96 and mach < 1.04:
+			weak_r += 0.22
+		if absf(aoa_deg) > 18.0 or g_load > 6.5:
+			strong_r += clampf((absf(aoa_deg) - 18.0) / 14.0, 0.0, 0.35) + clampf((g_load - 6.5) / 5.0, 0.0, 0.28)
+		if stall_warn:
+			weak_r += 0.18
+		if firing_cannon_now and cannon_ammo > 0:
+			weak_r = maxf(weak_r, 0.48)
+			strong_r = maxf(strong_r, 0.24)
+		GameState.set_continuous_rumble(strong_r, weak_r)
 
 	if _crashed:
 		_crash_timer += delta
@@ -556,9 +590,16 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		var key_r := Input.get_axis("roll_left", "roll_right")
 		var key_y := Input.get_axis("yaw_left", "yaw_right")
 
-		if absf(key_p) > 0.04 or absf(key_r) > 0.04 or absf(key_y) > 0.04:
-			if absf(key_r) > 0.04:
-				roll_in = key_r
+		var gp: Dictionary = GameState.get_gamepad_flight_axes()
+		var gp_p: float = float(gp.get("pitch", 0.0))
+		var gp_r: float = float(gp.get("roll", 0.0))
+		var in_p: float = gp_p if absf(gp_p) > absf(key_p) else key_p
+		var in_r: float = gp_r if absf(gp_r) > absf(key_r) else key_r
+		var in_y: float = key_y
+
+		if absf(in_p) > 0.02 or absf(in_r) > 0.02 or absf(in_y) > 0.02:
+			if absf(in_r) > 0.02:
+				roll_in = in_r
 				_held_bank_rad = cur_bank
 			elif not on_ground:
 				if absf(p) < 0.18:
@@ -568,11 +609,11 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 					_held_bank_rad = cur_bank
 			else:
 				_held_bank_rad = 0.0
-			pitch_in = key_p if absf(key_p) > 0.04 else 0.0
-			yaw_in = key_y if absf(key_y) > 0.04 else 0.0
+			pitch_in = in_p if absf(in_p) > 0.02 else 0.0
+			yaw_in = in_y if absf(in_y) > 0.02 else 0.0
 			_manual_override_timer = 0.08
 			aim_dir = (-b.z).normalized()
-		elif GameState.control_mode == GameState.ControlMode.KEYBOARD_DIRECT:
+		elif GameState.control_mode == GameState.ControlMode.KEYBOARD_DIRECT or GameState.control_mode == GameState.ControlMode.GAMEPAD:
 			if _manual_override_timer > 0.0:
 				_manual_override_timer = maxf(0.0, _manual_override_timer - dt)
 			if not on_ground:
@@ -834,6 +875,7 @@ func _process_landing_gear(state: PhysicsDirectBodyState3D, b: Basis, pos: Vecto
 	if first_touch:
 		_gear_was_down_touch = true
 		AudioManager.play_sfx("touchdown_screech", "Exterior", -3.0)
+		GameState.rumble_pulse(0.75, 0.45, 0.28)
 		if vfx_controller and vfx_controller.has_method("spawn_tire_smoke"):
 			vfx_controller.spawn_tire_smoke(pos - b.y * 1.6)
 	elif not on_ground:
@@ -860,6 +902,7 @@ func _process_landing_gear(state: PhysicsDirectBodyState3D, b: Basis, pos: Vecto
 			if cloc.z >= 24.0 and cloc.z <= 81.0:
 				_has_carrier_wire = true
 				_carrier_wire_pos = pos
+				GameState.rumble_pulse(0.90, 0.60, 0.36)
 		if _has_carrier_wire and tailhook_down and fwd_speed > 2.5 and throttle_cmd < 0.95:
 			var arrest_f := b.z * minf(MASS_KG * 32.0, MASS_KG * fwd_speed * 2.2)
 			state.apply_central_force(arrest_f)
@@ -901,6 +944,7 @@ func _apply_hard_touchdown_damage(sink_abs: float, contact_pos: Vector3, speaker
 	hull_hp = maxf(0.0, hull_hp - 32.0)
 	if camera_ref:
 		camera_ref.add_trauma(0.65)
+	GameState.rumble_pulse(1.0, 0.80, 0.48)
 	if vfx_controller:
 		if vfx_controller.has_method("spawn_sparks"):
 			vfx_controller.spawn_sparks(contact_pos)
@@ -941,6 +985,7 @@ func apply_combat_damage(amount: float) -> void:
 	engine_damage = minf(1.0, engine_damage + (amount / 100.0) * 0.65)
 	if camera_ref:
 		camera_ref.add_trauma(clampf(amount / 45.0, 0.25, 0.85))
+	GameState.rumble_pulse(0.95, 0.75, 0.42)
 	if vfx_controller:
 		if vfx_controller.has_method("spawn_sparks"):
 			vfx_controller.spawn_sparks(global_position)
@@ -977,6 +1022,7 @@ func deploy_flares() -> void:
 		AudioManager.play_sfx("flare_deploy", "Exterior", -2.0)
 	else:
 		AudioManager.play_sfx("gear_move", "Exterior", -7.0, 2.2)
+	GameState.rumble_pulse(0.26, 0.48, 0.14)
 	GameState.notify("FLARE SALVO", "Kalan: %d" % flare_count, Color(1.0, 0.78, 0.25))
 
 
@@ -998,6 +1044,7 @@ func _trigger_crash(reason: String) -> void:
 	hull_hp = 0.0
 	if camera_ref:
 		camera_ref.add_trauma(0.95)
+	GameState.rumble_pulse(1.0, 0.90, 0.60)
 	if vfx_controller and vfx_controller.has_method("spawn_explosion"):
 		vfx_controller.spawn_explosion(global_position, 2.2)
 	AudioManager.play_delayed_explosion(global_position, global_position, 1.5)
@@ -1162,6 +1209,7 @@ func _try_fire_missile() -> void:
 	AudioManager.play_sfx("missile_launch", "Exterior", -1.0)
 	if camera_ref:
 		camera_ref.add_trauma(0.32)
+	GameState.rumble_pulse(0.68, 0.42, 0.26)
 	missile_fired.emit(locked_target, use_bozdogan)
 
 

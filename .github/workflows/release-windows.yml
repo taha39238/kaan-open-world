@@ -1,0 +1,87 @@
+name: Build & Release Windows
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (for manual dispatch)'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: ubuntu-latest
+    env:
+      GODOT_VERSION: "4.8"
+      GODOT_STATUS: "stable"
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && (inputs.tag || 'v1.0.0') || github.ref_name }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Godot ${{ env.GODOT_VERSION }}-${{ env.GODOT_STATUS }} and Export Templates
+        run: |
+          mkdir -p /tmp/godot "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_STATUS}"
+          curl -fsSL "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-${GODOT_STATUS}/Godot_v${GODOT_VERSION}-${GODOT_STATUS}_linux.x86_64.zip" -o /tmp/godot/godot.zip
+          unzip -q /tmp/godot/godot.zip -d /tmp/godot
+          mv "/tmp/godot/Godot_v${GODOT_VERSION}-${GODOT_STATUS}_linux.x86_64" /tmp/godot/godot
+          chmod +x /tmp/godot/godot
+
+          curl -fsSL "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-${GODOT_STATUS}/Godot_v${GODOT_VERSION}-${GODOT_STATUS}_export_templates.tpz" -o /tmp/godot/templates.tpz
+          unzip -q /tmp/godot/templates.tpz -d /tmp/godot/tpl_extract
+          mv /tmp/godot/tpl_extract/templates/* "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_STATUS}/"
+          rm -rf /tmp/godot/godot.zip /tmp/godot/templates.tpz /tmp/godot/tpl_extract
+          ls -la "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_STATUS}/windows_release_x86_64.exe"
+
+      - name: Import Godot Resources
+        run: |
+          /tmp/godot/godot --headless --import --path .
+          test -d .godot/imported
+          test "$(ls -A .godot/imported | wc -l)" -gt 0
+
+      - name: Export Windows Release
+        run: |
+          mkdir -p build
+          /tmp/godot/godot --headless --path . --export-release "Windows Desktop" build/KAAN_OpenWorld.exe
+          test -f build/KAAN_OpenWorld.exe
+          test -f build/KAAN_OpenWorld.pck
+          PCK_SIZE=$(stat -c%s build/KAAN_OpenWorld.pck)
+          echo "KAAN_OpenWorld.pck size: ${PCK_SIZE} bytes"
+          test "$PCK_SIZE" -gt 52428800
+
+      - name: Package Windows Release Zip
+        run: |
+          cp README.md build/README.md
+          (cd build && zip -9 -r "../KAAN_OpenWorld-${RELEASE_TAG}-win64.zip" KAAN_OpenWorld.exe KAAN_OpenWorld.pck README.md)
+          ls -lh "KAAN_OpenWorld-${RELEASE_TAG}-win64.zip"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "KAAN Open World ${{ env.RELEASE_TAG }}"
+          files: "KAAN_OpenWorld-${{ env.RELEASE_TAG }}-win64.zip"
+          body: |
+            ## TUSAŞ KAAN Açık Dünya Uçuş Simülatörü (${{ env.RELEASE_TAG }})
+
+            ### Kurulum ve Çalıştırma (Windows 10/11 64-bit)
+            1. `KAAN_OpenWorld-${{ env.RELEASE_TAG }}-win64.zip` dosyasını indirin.
+            2. Arşivi bir klasöre çıkartın (`KAAN_OpenWorld.exe` ve `KAAN_OpenWorld.pck` aynı klasörde olmalıdır).
+            3. `KAAN_OpenWorld.exe` dosyasını çalıştırın (Godot kurulumu gerekmez).
+
+            ### Sistem Gereksinimleri
+            - Windows 10 / 11 (64-bit)
+            - Vulkan destekli ekran kartı (Godot 4.8 Forward+)
+
+            ### Öne Çıkan Özellikler ve Kontroller
+            - **8 Senaryo:** Serbest Uçuş, TCG Anadolu İnişi, Dron Önleme, Gece Uçuşu, Sarıyar Pist Kalkışı, Kemer Viyadüğü Alçak Geçiş, İt Dalaşı, Filo Savunması (`Esc` menüsünden seçilir)
+            - **Uçuş Kontrolleri:** `U` Fare/Klavye/Gamepad geçişi, `W/S` Gaz (+Art Yakıcı), Fare veya Ok/`A-D` Yunuslama/Yatış, `Q/E` Dümen, `O` Kanat Düzle
+            - **Sistemler & Muharebe:** `G` İniş Takımı, `F` Flap, `J` Kanca, `K` Kanopi, `I` Motor, `1` Silah Seçimi, `Tab` Kilit, `Enter` Füze, `Space` 20mm Top, `Z` Flare
+            - **Kamera & Araçlar:** `C` Kamera, `H` HUD Modu, `M` Taktik Harita, `F12` Fotoğraf Modu, `R` 60 sn Tekrar, `T` Günün Saati, `F3` FPS/Performans, `F11` Tam Ekran

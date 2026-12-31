@@ -226,6 +226,7 @@ func toggle_photo_mode() -> void:
 	GameState.is_photo_mode = not GameState.is_photo_mode
 	visible = GameState.is_photo_mode
 	if GameState.is_photo_mode:
+		GameState.stop_gamepad_rumble()
 		GameState.is_map_open = false
 		_ui_hidden = false
 		_dragging = false
@@ -289,12 +290,26 @@ func _capture_screenshot() -> void:
 	await RenderingServer.frame_post_draw
 	var img: Image = get_viewport().get_texture().get_image()
 	if img:
-		var dir_abs: String = ProjectSettings.globalize_path("res://screenshots")
-		DirAccess.make_dir_recursive_absolute(dir_abs)
 		var ts: String = Time.get_datetime_string_from_system().replace(":", "-")
-		var path: String = "res://screenshots/KAAN_%s.png" % ts
-		img.save_png(path)
-		_status_lbl.text = "Kaydedildi: screenshots/KAAN_%s.png" % ts
+		var filename: String = "KAAN_%s.png" % ts
+		var is_editor: bool = OS.has_feature("editor")
+		var dir_abs: String = (
+			ProjectSettings.globalize_path("res://screenshots")
+			if is_editor
+			else OS.get_executable_path().get_base_dir().path_join("screenshots")
+		)
+		var mk_err: Error = DirAccess.make_dir_recursive_absolute(dir_abs)
+		var save_path: String = dir_abs.path_join(filename)
+		var save_err: Error = img.save_png(save_path) if mk_err == OK else ERR_CANT_CREATE
+		if save_err != OK and not is_editor:
+			dir_abs = ProjectSettings.globalize_path("user://screenshots")
+			mk_err = DirAccess.make_dir_recursive_absolute(dir_abs)
+			save_path = dir_abs.path_join(filename)
+			save_err = img.save_png(save_path) if mk_err == OK else ERR_CANT_CREATE
+		if save_err == OK:
+			_status_lbl.text = "Kaydedildi: " + (("screenshots/%s" % filename) if is_editor else save_path)
+		else:
+			_status_lbl.text = "Kayıt hatası (%d): %s" % [save_err, save_path]
 	_panel.visible = was_vis
 
 
@@ -308,6 +323,20 @@ func _unhandled_input(event: InputEvent) -> void:
 		toggle_photo_mode()
 		get_viewport().set_input_as_handled()
 		return
+	if event is InputEventJoypadButton and (event as InputEventJoypadButton).pressed:
+		var jb := event as InputEventJoypadButton
+		if jb.button_index == JOY_BUTTON_B:
+			toggle_photo_mode()
+			get_viewport().set_input_as_handled()
+			return
+		elif jb.button_index == JOY_BUTTON_X:
+			_toggle_hide_ui()
+			get_viewport().set_input_as_handled()
+			return
+		elif jb.button_index == JOY_BUTTON_Y:
+			_capture_screenshot()
+			get_viewport().set_input_as_handled()
+			return
 	if event is InputEventKey and event.pressed and (event as InputEventKey).keycode == KEY_H:
 		_toggle_hide_ui()
 	elif event is InputEventMouseButton:
@@ -338,6 +367,22 @@ func _process(delta: float) -> void:
 		move += _camera.global_transform.basis.x
 	if move.length_squared() > 0.001:
 		_target_pan += move.normalized() * 35.0 * delta
+
+	var gp_look: Vector2 = GameState.get_gamepad_look_axis()
+	if gp_look.length() > 0.01:
+		_target_yaw -= gp_look.x * 2.2 * delta
+		_target_pitch = clampf(_target_pitch + gp_look.y * 1.6 * delta, -1.2, 1.35)
+
+	var gp_f: Dictionary = GameState.get_gamepad_flight_axes()
+	var gp_r: float = float(gp_f.get("roll", 0.0))
+	var gp_p: float = float(gp_f.get("pitch", 0.0))
+	if absf(gp_r) > 0.01 or absf(gp_p) > 0.01:
+		var gp_move := _camera.global_transform.basis.x * gp_r - _camera.global_transform.basis.z * gp_p
+		_target_pan += gp_move * 32.0 * delta
+	var gp_lt: float = float(gp_f.get("lt", 0.0))
+	var gp_rt: float = float(gp_f.get("rt", 0.0))
+	if absf(gp_lt - gp_rt) > 0.01:
+		_target_dist = clampf(_target_dist * (1.0 + (gp_lt - gp_rt) * 1.4 * delta), 6.0, 220.0)
 
 	var sm: float = clampf(delta * 10.0, 0.0, 1.0)
 	_orbit_yaw = lerpf(_orbit_yaw, _target_yaw, sm)
